@@ -1,0 +1,570 @@
+# Sapiens: A Green Paper
+
+> Status: **DRAFT / discussion document**. This is a green paper, not a spec. Its
+> purpose is to surface decisions and tradeoffs before implementation. Feedback
+> welcome; sections marked **OPEN** need a call.
+>
+> Name: **sapiens** (working name). Goal: a TypeScript coding agent that mimics
+> [opencode](https://opencode.ai).
+
+## Decision Log
+
+Status legend: **Confirmed** = chosen by the user; **Proposed** = an author
+default awaiting ratification; **Open** = undecided (see Section 17). **Rule: any
+new author default is written as Proposed and must be ratified before it reads
+as settled.** All rows below are currently Confirmed.
+
+| Area | Decision | Status |
+| --- | --- | --- |
+| Name | `sapiens` (working name) | Confirmed |
+| Language/runtime | TypeScript on Bun | Confirmed |
+| Providers | Vercel AI SDK | Confirmed |
+| v1 scope | Headless CLI + interactive TUI | Confirmed |
+| Extensibility | Core tools only; MCP/subagents/skills/plugins post-v1 | Confirmed |
+| TUI stack | OpenTUI rendered with Solid.js | Confirmed |
+| Scrollback | Hybrid commit-on-complete | Confirmed |
+| Large output | Cards + modal pager | Confirmed |
+| TUI prefs | Separate `~/.config/sapiens/tui.json` | Confirmed |
+| Themes | Built-in light/dark + `auto` | Confirmed |
+| Default permissions | OpenAI Codex "Ask for approval" posture | Confirmed |
+| Auto mode | opencode semantics; `deny` always wins | Confirmed |
+| Grant scope | `once` / `session` only | Confirmed |
+| Prompt reject | Rejects the current + other pending requests | Confirmed |
+| Loop budget | 25 steps, then pause and ask | Confirmed |
+| Tool concurrency | Parallel reads, serialized mutations | Confirmed |
+| Steering | Deferred to post-v1 | Confirmed |
+| Non-goals | No Windows-first, web UI, cloud sync, multi-agent | Confirmed |
+| Process model | Single process in v1; daemon planned | Confirmed |
+| Packages | Bun workspace: core/tools/providers/config/cli/tui | Confirmed |
+| Architecture | Typed EventBus; front-ends are view-only | Confirmed |
+| Loop mechanics | AI SDK multi-step first; manual loop later | Confirmed |
+| Context policy | Compact at ~85% of window | Confirmed |
+| Loop guard | Doom loop at 3 identical tool+args | Confirmed |
+| Error semantics | Denials/failures returned as tool results | Confirmed |
+| v1 tools | read/write/edit/bash/glob/grep/webfetch/todo | Confirmed |
+| Provider adapters | anthropic/openai/google + openai-compatible | Confirmed |
+| Model registry | Bundled, overridable `models.json` | Confirmed |
+| Sessions | User-global JSONL store | Confirmed |
+| Compaction | LLM summary; keep tool pairs | Confirmed |
+| Repo map | None at startup | Confirmed |
+| Config | Layered JSONC files/env, zod-validated | Confirmed |
+| CLI surface | `sapiens run` flag set | Confirmed |
+| TUI interaction | Layout, keys, slash commands, size caps | Confirmed |
+| Theme internals | Detection, semantic tokens, precedence, dark fallback | Confirmed |
+| Permission internals | opencode-style ordered rule engine, audit | Confirmed |
+| Bash guard | Approvals only; no extra built-in deny list | Confirmed |
+| Budgets | Cost/time off by default | Confirmed |
+| Extra tools | `patch` and `task` deferred to v2 | Confirmed |
+| Default model | First configured provider; prompt if multiple | Confirmed |
+| Machine output | NDJSON events; minimal 0/1 exit codes | Confirmed |
+| Compaction detail | Preserve paths, decisions, tests, open tasks | Confirmed |
+| Retention | Keep sessions forever | Confirmed |
+| Snapshot format | JSONL event parts (opencode-like) | Confirmed |
+| OpenTUI fallback | Internal scrollbox | Confirmed |
+| Pager keys | Reuse transcript keymap | Confirmed |
+| Sandbox timing | M4.5, before extensibility | Confirmed |
+| Ops | Logging, tracing, test strategy | Confirmed |
+| Roadmap | M0–M6 | Confirmed |
+
+## 1. Vision & Goals
+
+Build a terminal-native coding agent that can read a repo, edit files, run
+commands, and iterate on tasks with an LLM, driven by a small, composable core.
+
+Goals:
+
+- **Tool-driven agent loop** with streaming output and multi-step tool use.
+- **Interactive TUI** as the primary experience: streaming transcript, tool
+  cards, inline permission prompts, and slash commands.
+- **Headless CLI** for scripting and CI (`run`), sharing the same core.
+- **Provider-agnostic** via the Vercel AI SDK (Anthropic, OpenAI, Google, and
+  OpenAI-compatible endpoints).
+- **Safe by default**: every side-effecting tool passes a permission gate.
+- **Composable core** shared by the TUI, headless CLI, and future clients/server.
+- **Bun-native** developer experience: fast startup, built-in test runner,
+  TypeScript with no build step for local dev.
+
+## 2. Non-goals (v1)
+
+- Training, hosting, or proxying models.
+- IDE plugins, web UI, cloud sync, team/org features.
+- MCP, subagents, custom commands, skills, plugins (see roadmap; architecture
+  should not preclude them).
+- Multi-agent orchestration.
+- Windows-first support (best-effort only).
+
+## 3. Personas & Use Cases
+
+- **Developer in a terminal**: "fix the failing test", "add a flag to this CLI",
+  "explain this module", "refactor this file" — via the interactive TUI.
+- **CI / scripting**: non-interactive `run` with `--yes`, machine-readable output.
+- **Agent tinkerer**: swap providers/models, tweak permissions and prompts.
+
+Core flow: `prompt -> plan/act loop -> tool calls -> verification -> summary`.
+
+## 4. Architecture Overview
+
+Layers. **v1 runs as a single process, by decision — not permanently.** The
+roadmap (M6) replaces this with a client/server split; the EventBus and
+view-only front-ends exist so the core can move behind a protocol without
+rewriting UI code.
+
+```
+ tui ─┐
+      ├─▶  core (agent loop, session, permissions)  ──▶  EventBus
+ cli ─┘         │
+                ├──▶  tools (read, write, edit, bash, glob, grep, webfetch, todo)
+                ├──▶  providers (AI SDK adapters + model registry)
+                └──▶  config (layered, zod-validated)
+```
+
+Both front-ends are **views over the same core**: they emit user input and
+subscribe to typed events. No agent/business logic lives in a renderer, which
+keeps a later client/server split straightforward.
+
+Bun workspace (confirmed):
+
+```
+packages/
+  core/        # agent loop, session store, permission engine, prompt builder, EventBus
+  tools/       # tool definitions + implementations
+  providers/   # AI SDK wiring, model registry, capability metadata
+  config/      # schema + loaders
+  cli/         # arg parsing, headless run, plain streaming renderer
+  tui/         # OpenTUI + Solid.js terminal UI (view layer over core events)
+```
+
+Seams for the future: an `EventBus` emits typed events (`text.delta`,
+`tool.start`, `tool.end`, `permission.request`, `usage`, `error`); the TUI and CLI
+subscribe today, a server can subscribe later. The workspace layout and the
+EventBus are **confirmed for v1**; the single-process deployment is explicitly
+temporary.
+
+## 5. Agent Loop
+
+**Turn vs. step.** A *turn* is one user prompt driven to completion; a *step* is
+one model call. A step may contain text, reasoning, and N tool calls whose
+results feed the next step.
+
+Mechanics:
+
+- Build the system prompt (role, environment, tool guidance, permission
+  summary). No repo map is injected at startup.
+- Start on the AI SDK's **built-in multi-step mode**, using its step and stop
+  hooks for budgets, compaction, and loop detection. **Refactor to a manual
+  outer loop only if** those hooks prove insufficient for step-level control.
+  (Decision: built-in first, manual later.)
+- Each tool `execute` is async and consults the **permission engine** before
+  running (Section 13).
+- Emit typed events per step: `step.start`, `text.delta`, `reasoning.delta`,
+  `tool.start`, `permission.request`, `tool.end`, `usage`, `step.finish`,
+  `turn.finish`.
+
+Stop conditions (configurable):
+
+| Condition | Default | Behavior |
+| --- | --- | --- |
+| No tool calls / natural stop | — | End turn successfully |
+| Step count | 25 | Pause, summarize, ask "continue?" |
+| Context usage | ~85% of window | Compact, then continue |
+| Cost / wall clock | off | Pause and report |
+| Abort (Ctrl-C) | — | Abort stream + kill tool process group |
+| Doom loop (same tool+args x3) | on | Stop and ask the user |
+
+- **Tool ordering**: read-only tools run in parallel; side-effecting tools are
+  serialized through one queue so permission prompts and mutations never
+  interleave.
+- **Errors**: transient provider errors retry with backoff; tool failures return
+  structured `tool-result` errors; a permission denial returns a "denied" tool
+  result (the model adapts) rather than aborting the turn; fatal auth/config
+  errors abort with an actionable message.
+- **Interruption**: Ctrl-C aborts cleanly and persists partial state. Mid-turn
+  steering is deferred to post-v1 (input queues until the turn ends).
+
+Message model (mirrors opencode's "parts"):
+
+- `text`, `reasoning`, `tool-call`, `tool-result`, `usage`, `error`.
+- Stored as ordered parts per message so clients can render incrementally and
+  sessions can be replayed.
+
+**Budget defaults (confirmed):** cost and wall-clock budgets are **off**; the
+25-step pause and the ~85% compaction threshold are the only automatic limits.
+At the step limit the turn pauses with a summary and asks the user to continue or
+stop.
+
+## 6. Tool System (v1 core)
+
+| Tool       | Purpose                                   | Side effects | Permission |
+| ---------- | ----------------------------------------- | ------------ | ---------- |
+| `read`     | Read file with line numbers, offset/limit | no           | allow      |
+| `glob`     | Find files by pattern                     | no           | allow      |
+| `grep`     | Ripgrep content search                    | no           | allow      |
+| `bash`     | Run a shell command                       | yes          | allow in workspace, ask out (§13) |
+| `write`    | Create/overwrite a file                   | yes          | allow in workspace, ask out |
+| `edit`     | Exact-string replace in a file            | yes          | allow in workspace, ask out |
+| `webfetch` | Fetch a URL as markdown                   | network      | ask        |
+| `todo`     | Track session tasks                       | session      | allow      |
+
+Each tool: name, description, zod input schema, `execute`, and metadata
+(`readOnly`, `needsPermission`, `pathParams`). Tools are plain functions; no
+agent-specific global state.
+
+`patch` (unified diff) and `task` (subagent delegation) are **deferred to v2**;
+v1 ships the eight tools above. `edit` covers in-place changes for now.
+
+## 7. Provider Abstraction
+
+- Use the AI SDK as the single provider interface.
+- Adapters for `@ai-sdk/anthropic`, `@ai-sdk/openai`, `@ai-sdk/google`.
+- A generic `openai-compatible` adapter for local/custom endpoints (baseURL,
+  headers, key).
+- **Model registry**: id, provider, context window, supports tools/vision,
+  pricing, default. Used for budgeting, compaction thresholds, and cost display.
+- Normalize usage (input/output/cached tokens) and map provider errors to a
+  common taxonomy (auth, rate-limit, context-overflow, network).
+
+**Default model (confirmed):** use the first configured provider; if more than
+one is configured, prompt the user once and persist the choice. The bundled
+`models.json` is curated and user-overridable.
+
+## 8. Session & Context Management
+
+- **Persistence**: JSONL per session under
+  `~/.local/share/sapiens/sessions/<id>.jsonl` (user-global). Append-only,
+  replayable. Sessions can contain repo content, so treat them as local-only
+  data and never sync them.
+- **Resume**: `--session <id>` or `--continue` for the latest.
+- **Compaction**: when estimated tokens reach ~85% of the model window, use the
+  **model** to summarize older turns into a synthetic message, keeping recent
+  turns and tool pairs intact. Preserve file paths, decisions, tests run, and
+  open tasks in the summary.
+- **Pruning**: drop large tool outputs (e.g. huge file reads) behind references
+  where possible.
+- **Context injection**: **none** at startup (decision). The agent orients
+  itself with `glob`, `grep`, and `read` rather than a prebuilt repo map.
+- **Retention**: keep sessions forever; no automatic pruning. Users delete them
+  manually.
+
+## 9. Configuration
+
+Layered, later-wins:
+
+1. Defaults (code)
+2. Global `~/.config/sapiens/config.jsonc`
+3. Project `sapiens.jsonc`
+4. Env vars (`SAPIENS_*`, provider keys like `ANTHROPIC_API_KEY`)
+5. CLI flags
+
+Schema (zod) sketch:
+
+```jsonc
+{
+  "model": "anthropic/claude-sonnet-4",
+  "provider": { "openai-compatible": { "baseURL": "..." } },
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "*.env", "effect": "ask" },
+    { "action": "external_directory", "resource": "*", "effect": "ask" },
+    { "action": "webfetch", "resource": "*", "effect": "ask" },
+    { "action": "bash", "resource": "git push --force *", "effect": "deny" }
+  ],
+  "limits": { "maxSteps": 25, "maxTokens": 200000 },
+  "tools": { "webfetch": true }
+}
+```
+
+`permissions` is an ordered rule list: **last matching rule wins**, and with no
+match the engine asks. Defaults, global config, project config, and agent config
+are appended in that order. Invalid config fails fast with a readable error.
+
+**UI state is separate.** Ephemeral TUI preferences (theme, reduced motion, mouse)
+live in `~/.config/sapiens/tui.json`, not the behavior config, so interactive
+toggles never churn `config.jsonc`. A project may set UI *defaults* via an
+optional `tui` key in `sapiens.jsonc`; the user's persisted `tui.json` overrides
+project defaults, and CLI flags override both.
+
+## 10. Interfaces
+
+Both front-ends share the core; the TUI is the default when a TTY is attached.
+
+### 10.1 Interactive TUI (default)
+
+Launched with `sapiens` (or `sapiens tui`). See Section 11 for design.
+
+### 10.2 Headless CLI (`run`)
+
+```
+sapiens run "<prompt>" [--model M] [--provider P] [--yes] [--json]
+                       [--session ID | --continue] [--cwd DIR] [--debug]
+```
+
+- Streams assistant text and compact tool activity to stderr; final answer to
+  stdout.
+- `--json` emits NDJSON events mirroring the EventBus (`step.*`, `tool.*`,
+  `text.delta`, `usage`, `error`) for scripting/CI.
+- Non-interactive without `--yes`: permission prompts fall back to deny (or fail
+  fast); document clearly.
+- `--no-tui` / non-TTY: plain streaming renderer instead of the TUI.
+
+**Later:** client/server protocol so the TUI and other clients connect to a
+daemon.
+
+**Exit codes (confirmed):** `0` success, `1` any failure (including denied,
+aborted, or limit-reached). `--json` consumers should read events for detail.
+
+## 11. Terminal UI (TUI)
+
+The primary experience: an interactive terminal app, streaming the agent's work
+with minimal friction while preserving native scrollback and copy/paste.
+
+### 11.1 Framework
+
+Decision: **OpenTUI** rendered with **Solid.js**. OpenTUI supplies the terminal
+renderer and widget primitives (boxes, text, inputs, scrollback); Solid's
+fine-grained reactivity maps cleanly onto token-by-token streaming — a delta
+updates only the affected signal-driven nodes. Rejected: Ink (React
+reconciliation is heavier for long streaming transcripts) and neo-blessed
+(imperative, less maintained). Keep a thin renderer boundary so `core` stays
+front-end agnostic.
+
+### 11.2 Layout
+
+```
+   … earlier turns, committed to the native terminal scrollback …
+┌ live region ───────────────────────────────────────────────────────────┐
+│ status: model · provider · session · branch · tokens/cost              │
+│   ▸ assistant text (markdown, streaming)                               │
+│   ▸ tool card: bash  git status   ✓ 120ms   [expand ▸]                 │
+│   ▸ edit card: diff view (collapsed hunks)                             │
+│   ▸ input (multiline): > _                                             │
+└ hints: Enter send · Shift+Enter newline · Ctrl-C abort · /help ────────┘
+```
+
+- **Committed history**: finished turns are printed into native scrollback; the
+  terminal handles scrolling, search, and copy/paste for them.
+- **Live region**: the active turn only — status line, streaming text, tool cards,
+  permission prompts, and the input editor.
+- **Status bar**: model/provider, session id, cwd + git branch, live token/cost.
+- **Tool cards**: collapsible; spinners while running, diffs for edits, syntax
+  highlighting for code.
+- **Input**: multiline editor with history and basic completion (`/` commands;
+  `@` file references later).
+- **Hint bar**: contextual keybindings and the current permission state.
+
+### 11.3 Behavior
+
+- Render `text.delta` incrementally; Markdown + code highlighting.
+- Tool cards show name, arg summary, duration, status; output collapsed by
+  default with expand/collapse.
+- **Inline permission prompts**: on `permission.request`, show a modal with the
+  command/path/diff preview and keys `y` approve, `n` deny, `a` always-allow.
+- **Slash commands**: `/model`, `/provider`, `/new`, `/sessions`, `/compact`,
+  `/theme`, `/help`, `/quit`.
+- **Keys**: `Enter` send, `Shift+Enter` newline, `Ctrl-C` abort current turn,
+  `Ctrl-D` quit, `Esc` cancel prompt, `Tab` complete, `Ctrl-F` search.
+- **Follow**: sticky to the bottom while streaming; if the user scrolls up,
+  freeze and show a "↓ new output" jump affordance. Never yank the viewport.
+- **Large output**: truncate inside the card (e.g. 2k lines / 50KB) with a
+  "show full" action that opens a **modal pager** that reuses the transcript
+  keymap (including `Ctrl-F` search). Never dump unbounded text into the
+  transcript.
+- **Copy**: native selection works for committed history; provide an OSC 52
+  "copy" action for the live region and tool cards.
+- Session picker for `--continue`/resume.
+- Graceful degradation: `--no-tui`, `NO_COLOR`, and non-TTY fall back to the
+  plain streaming renderer.
+
+### 11.4 Scrollback & Paging
+
+**Target: hybrid commit-on-complete.** The transcript is not a single
+alt-screen viewport. Instead:
+
+- A small **live region** at the bottom renders the in-progress turn.
+- When a turn (or message part) finishes, it is **committed to the primary
+  buffer** at the current terminal width, then removed from the live region.
+- The terminal owns scrolling, history, search, and copy for committed output.
+- **Modals** (permission, pager, session picker) render in a temporary alt-screen
+  overlay or within the live region — never by taking over the transcript.
+
+Implementation notes:
+
+- **Fallback (confirmed)**: if OpenTUI cannot commit output to native scrollback,
+  ship the internal scrollbox and revisit commit-to-native later.
+- **Spike required**: confirm OpenTUI exposes (or can be extended with) a
+  committed/static output surface. This is the main technical risk for the
+  hybrid model.
+- **Virtualization**: render only visible message parts plus a small overscan;
+  memoize cards per part id.
+- **Batching**: coalesce `text.delta` into ~30–60fps frames to keep redraw cheap.
+- **Resize**: reflow the live region only; already-committed history stays at the
+  width it was written (acceptable and expected, like any terminal output).
+
+### 11.5 Theming & UI State
+
+- **v1 scope**: built-in **light** and **dark** palettes with `auto` detection.
+  Custom/user themes are deferred.
+- **Detection**: `NO_COLOR` / `CLICOLOR` first, then `COLORTERM` (truecolor),
+  `TERM`, and OSC 11 background query / `COLORFGBG` to choose light vs dark under
+  `auto`. Fall back to dark when unknown.
+- **Semantic tokens**, not raw colors: `fg`, `muted`, `accent`, `border`,
+  `success`, `warn`, `error`, `bg`, `diffAdded`, `diffRemoved`, `diffContext`,
+  plus a syntax theme for code. Each palette provides 16-color and truecolor
+  variants.
+- **Precedence**: CLI flag → env → `tui.json` (user preference) → project
+  defaults → auto-detect.
+- **Commands**: `/theme [auto|light|dark]` with live preview; persist only on an
+  explicit set, never on preview.
+- **Accessibility**: strict `NO_COLOR`, reduced-motion flag (disables spinners),
+  and a contrast check that rejects unreadable palettes at load.
+
+### 11.6 Principles
+
+- **View-only**: the TUI never contains agent logic; it sends intents and renders
+  core events. This is what lets the same core power a future server.
+- **Never block the loop** on rendering; buffer and batch deltas for smoothness.
+- **Fine-grained updates**: Solid signals per message part, so streaming edits
+  only re-render the affected nodes instead of the whole transcript.
+- **Accessible defaults**: works without mouse, without color, in narrow widths.
+
+**Confirmed:** pin OpenTUI/Solid versions; the internal scrollbox is the fallback;
+the modal pager reuses the transcript keymap. The committed-output spike is an
+implementation task, not an open decision.
+
+## 12. Extensibility (post-v1)
+
+Design-time constraints to keep doors open:
+
+- Tools are registered, not hardcoded; the loop takes a `ToolRegistry`.
+- Events are typed and transport-agnostic (enables a server later).
+- Config supports arbitrary provider entries.
+- Front-ends are views; adding a client must not require core changes.
+
+v1 roadmap items: MCP servers, custom commands, skills, plugins/hooks, LSP
+diagnostics. Deferred to v2: `task`/subagents and `patch`.
+
+## 13. Security & Permissions
+
+**Default posture (mimics OpenAI Codex "Ask for approval").** The workspace is
+the sandbox boundary: reads are allowed broadly (except sensitive files), and
+reads/edits/commands **inside the workspace are auto-allowed**; the agent
+**asks before editing outside the workspace or using the internet**. Because v1
+has no OS sandbox, we emulate `workspace-write` with a realpath guard and the
+rule engine only. This is weaker than a real sandbox, which raises the priority
+of the OS sandbox milestone.
+
+**Rule model (mimics opencode).** Ordered `{ action, resource, effect }` rules;
+**last matching rule wins**; no match means **ask**. Wildcards: `*` (any chars,
+including `/`) and `?` (one char); paths are normalized and matched whole.
+Multi-resource operations (e.g. a patch touching several files): any `deny`
+denies; otherwise any `ask` asks; otherwise allow. Sources are appended:
+defaults → global → project → agent. Unlike opencode, `external_directory` gates
+**mutations** (edits and the shell cwd) only; external **reads** stay allowed to
+match Codex's read-anywhere sandbox.
+
+- **Actions**: `read`, `edit`, `bash`, `glob`, `grep`, `webfetch`, `todo`,
+  `external_directory` (and `task` when subagents land).
+
+**Auto mode (`--yes`) mimics opencode.** It auto-approves `ask` decisions but
+**never overrides `deny`**; configured denies stay enforced in non-interactive
+runs. No silent "skip everything" flag in v1.
+
+**Approvals.** The TUI offers `once` / `always (session)` / `reject`; `reject`
+also rejects other pending requests in the session. Persistence is
+session-scoped only (project-durable grants are deferred). Non-interactive
+without `--yes` fails closed with a distinct exit code.
+
+**Path guard.** Resolve `realpath`, block symlink escape, confine writes to
+workspace roots; out-of-workspace edits ask. Sensitive paths (`.env`, `*.pem`,
+`id_*`, `.ssh`, `.aws/credentials`, `.npmrc`, `.netrc`, `.git/` writes) **ask —
+including reads, even inside the workspace** (decision).
+
+**Bash policy (approvals only).** No extra built-in deny list: commands are
+gated solely by the rule engine and approvals, per decision. Best-effort parse
+with `shell-quote`/`bash-parser` is still used to derive resources for matching
+and audit; unparseable commands fall back to the whole-command resource. Always
+kill the process group on timeout/abort, cap output, and redact secrets. Users
+who want a hard guard should add deny rules (e.g. `rm -rf *`, `sudo *`) — ship a
+commented example.
+
+**Secrets.** Never log API keys; redact known secret values from tool output and
+events; don't store keys in project config; config files are `0600`.
+
+**Network.** `webfetch` asks; block loopback/private/link-local addresses
+(SSRF), strip credentials, cap size/time, re-check redirects, and label fetched
+content as untrusted data to reduce prompt injection.
+
+**Audit.** Every invocation logs tool, redacted args, decision, approver,
+duration, exit code, and output hash to the session JSONL and trace.
+
+**Sandbox (post-v1).** Keep a `Sandbox` seam (Seatbelt / bubblewrap-landlock /
+container) so `workspace-write` becomes an OS guarantee. With approvals-only
+bash gating, the OS sandbox is the primary real containment.
+
+**Timing (confirmed):** the OS sandbox lands as **M4.5**, before extensibility.
+
+## 14. Observability
+
+- Structured logs to stderr (`--debug`), JSON option.
+- Per-session trace file: each step, tool call, duration, token usage, cost.
+- Token/cost meter in the TUI status bar and on completion; enforced budgets via
+  config.
+- Map and surface provider errors with actionable hints.
+
+## 15. Testing Strategy
+
+- **Unit**: tools against temp dirs; permission engine; config loading.
+- **Provider mocks**: AI SDK mock models to drive deterministic agent-loop tests.
+- **Golden sessions**: recorded transcript fixtures, replay and assert events.
+- **TUI tests**: render to a virtual terminal buffer; snapshot frames; assert key
+  paths (send, tool card render, permission modal) without a real TTY.
+- **Integration**: a small opt-in suite hitting real providers behind an env flag.
+- Use `bun test`; keep CI hermetic (no network by default).
+
+**Fixtures (confirmed):** golden sessions are JSONL event parts (opencode-like)
+so streaming and tool events replay deterministically; TUI frames snapshot the
+virtual terminal buffer.
+
+## 16. Roadmap (milestones)
+
+v1 ships **M0–M4**; M4.5 and later are post-v1.
+
+- **M0 — Scaffold**: Bun workspace, config loader, provider wiring, model registry.
+- **M1 — Read-only agent**: agent loop + `read/glob/grep` + plain streaming CLI + `run`.
+- **M2 — TUI shell**: transcript in an internal scrollbox (fallback model),
+  streaming text, input, tool cards, status bar over the read-only agent;
+  `sapiens` launches it.
+- **M3 — Act + committed scrollback**: `bash`, `write`, `edit`, permission engine
+  + inline TUI approval modals, session persistence, and commit-on-complete
+  output to native scrollback.
+- **M4 — Context**: compaction/pruning, `todo`, `webfetch`, JSON events, cost meter.
+- **M4.5 — Sandbox**: OS-level confinement (Seatbelt / bubblewrap-landlock /
+  container) behind the `Sandbox` seam.
+- **M5 — Extensibility**: MCP, custom commands, skills, plugins.
+- **M6 — Server**: client/server protocol for multiple front-ends.
+
+Deferred to v2: `patch` and `task`/subagents.
+
+Each milestone ships with tests and a short changelog.
+
+## 17. Open Questions (summary)
+
+**None for v1.** All decisions above are ratified in the Decision Log. The
+remaining unknowns are implementation tasks, not choices: the OpenTUI
+committed-output spike, compaction prompt/size tuning, and the standard details
+of the NDJSON event names. Add new questions here as **Proposed** and ratify
+before treating them as settled.
+
+## 18. Agent Design Notes
+
+- Persona: concise, direct, tool-first; verify with tests when possible.
+- Prompt must teach: how to use tools, when to ask, how to report failures,
+  and how to keep changes minimal and idiomatic to the repo.
+- Guardrails: prefer reading before editing; never commit unless asked; stop and
+  ask when a task is ambiguous or destructive.
+- Tool descriptions are part of the prompt surface — treat them as carefully as
+  the system prompt.
+
+---
+
+_This green paper should be superseded by a technical design doc once the open
+questions above are resolved._
