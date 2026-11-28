@@ -1,0 +1,18 @@
+{
+  "name": "@sapiens/providers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./models.json": "./models.json"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.111",
+    "@ai-sdk/google": "^4.0.128",
+    "@ai-sdk/openai": "^4.0.125",
+    "@sapiens/config": "workspace:*",
+    "ai": "^7.0.184",
+    "zod": "^4.6.7"
+  }
+}
