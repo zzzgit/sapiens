@@ -22,10 +22,23 @@ export interface TuiModelSummary {
   pricing?: TuiPricing;
 }
 
+export type TuiPermissionChoice = "once" | "session" | "reject";
+
+export interface TuiPermissionRequest {
+  tool: string;
+  action: string;
+  resource: string;
+}
+
+export type TuiPermissionApprover = (
+  request: TuiPermissionRequest,
+) => Promise<TuiPermissionChoice>;
+
 export interface TuiTurnRequest {
   prompt: string;
   events: EventBus<AgentEvents>;
   signal: AbortSignal;
+  approve?: TuiPermissionApprover;
 }
 
 export interface TuiTurnResult {

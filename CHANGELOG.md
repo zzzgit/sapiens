@@ -1,5 +1,33 @@
 # Changelog
 
+## M3 — Act tools, permissions, and sessions
+
+- Added the `edit`, `write`, and `bash` tools. `edit` replaces an exact string
+  (unique by default, optional `replaceAll`), `write` creates parent directories
+  as needed, and `bash` runs in the workspace with a 120s default timeout, output
+  caps, and process-group cleanup on abort or timeout. `ALL_TOOLS` now combines
+  the read-only and act tools.
+- Added the ordered permission engine (wildcards `*`/`?`, last matching rule
+  wins, no match asks) with Codex-style defaults: workspace reads and mutations
+  are allowed, external edits and `webfetch` ask, and sensitive paths (`.env`,
+  keys, `.ssh`, `.git` writes) always ask. `--yes` auto-approves asks but never
+  overrides an explicit `deny`. Session-scoped `always` grants are remembered.
+- The agent gates every tool through the engine; denials return a "permission
+  denied" tool result so the model can adapt, and `permission.request` /
+  `permission.result` events are emitted for audits.
+- Added append-only JSONL sessions under
+  `$XDG_DATA_HOME/sapiens/sessions/<id>.jsonl` (or `~/.local/share/...`), storing
+  the session header, replayed messages, permission audits, and turn summaries.
+  `--session <id>` resumes a session and `--continue` resumes the newest one in
+  both `sapiens run` and the TUI.
+- The TUI now renders an inline permission modal with `y` (once), `a` (always for
+  the session), and `n`/`Esc` (reject); aborts resolve pending prompts cleanly.
+  The welcome text and system prompt now describe the read/write posture instead
+  of the read-only milestone.
+- Added tests for the act tools, rule matching and approvals, agent gating,
+  session round-trips, CLI flags, and the TUI approval modal. The suite is 115
+  tests total and still needs no network.
+
 ## M2 — TUI shell
 
 - Added the OpenTUI 0.9.9 + Solid.js front-end in `@sapiens/tui`: an

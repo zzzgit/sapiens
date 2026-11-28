@@ -1,5 +1,6 @@
+import type { PermissionAction } from "@sapiens/config";
 import { classifyProviderError, normalizeUsage, type NormalizedUsage } from "@sapiens/providers";
-import type { ToolDefinition, ToolRegistry } from "@sapiens/tools";
+import { resolveToolPath, type ToolDefinition, type ToolRegistry } from "@sapiens/tools";
 import {
   stepCountIs,
   streamText,
@@ -9,6 +10,11 @@ import {
   type ToolSet,
 } from "ai";
 import { EventBus, type AgentEvents } from "./events";
+import {
+  PermissionEngine,
+  type PermissionApprover,
+  type PermissionRequest,
+} from "./permissions";
 import { buildSystemPrompt } from "./prompt";
 import type {
   AgentResponseMessage,
@@ -78,11 +84,68 @@ function detectDoomLoop(steps: readonly StepResult<ToolSet>[]): boolean {
   return false;
 }
 
+const PERMISSION_ACTIONS = new Set<PermissionAction>([
+  "read",
+  "edit",
+  "bash",
+  "glob",
+  "grep",
+  "webfetch",
+  "todo",
+  "external_directory",
+]);
+
+function toolAction(name: string): PermissionAction {
+  if (PERMISSION_ACTIONS.has(name as PermissionAction)) {
+    return name as PermissionAction;
+  }
+  if (name === "write") {
+    return "edit";
+  }
+  return "read";
+}
+
+function buildPermissionRequest(
+  definition: ToolDefinition,
+  input: unknown,
+  cwd: string,
+): PermissionRequest {
+  const record =
+    typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
+  const action = toolAction(definition.name);
+  const pathParam = definition.pathParams[0];
+  let path: string | undefined;
+  if (pathParam !== undefined) {
+    const value = record[pathParam];
+    if (typeof value === "string" && value.length > 0) {
+      path = resolveToolPath(cwd, value);
+    }
+  }
+
+  let resource: string;
+  if (action === "bash") {
+    resource = typeof record.command === "string" ? record.command : "";
+  } else if (action === "webfetch") {
+    resource = typeof record.url === "string" ? record.url : "";
+  } else {
+    resource = path ?? cwd;
+  }
+
+  return {
+    tool: definition.name,
+    action,
+    resource,
+    ...(path !== undefined ? { path } : {}),
+  };
+}
+
 function buildSdkTools(
   registry: ToolRegistry,
   cwd: string,
   signal: AbortSignal | undefined,
   events: EventBus<AgentEvents>,
+  permissions: PermissionEngine | undefined,
+  approve: PermissionApprover | undefined,
 ): ToolSet {
   const tools: ToolSet = {};
   for (const [name, definition] of registry) {
@@ -93,6 +156,42 @@ function buildSdkTools(
         const started = performance.now();
         events.emit("tool.start", { id: options.toolCallId, name, input });
         try {
+          if (permissions !== undefined) {
+            const request = buildPermissionRequest(definition, input, cwd);
+            const approver: PermissionApprover | undefined =
+              approve === undefined
+                ? undefined
+                : async (pending) => {
+                    events.emit("permission.request", {
+                      tool: pending.tool,
+                      action: pending.action,
+                      resource: pending.resource,
+                    });
+                    const approval = await approve(pending);
+                    events.emit("permission.result", {
+                      tool: pending.tool,
+                      action: pending.action,
+                      resource: pending.resource,
+                      approval,
+                      approved: approval !== "reject",
+                    });
+                    return approval;
+                  };
+
+            const outcome = await permissions.authorize(request, approver);
+            if (outcome.effect === "deny") {
+              const message = `Error: permission denied for ${request.action} on ${request.resource}.`;
+              events.emit("tool.end", {
+                id: options.toolCallId,
+                name,
+                output: message,
+                durationMs: Math.round(performance.now() - started),
+                isError: true,
+              });
+              return message;
+            }
+          }
+
           const output = await definition.execute(input, {
             cwd,
             signal: options.abortSignal ?? signal,
@@ -140,7 +239,14 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
   }
 
   const events = options.events ?? new EventBus<AgentEvents>();
-  const tools = buildSdkTools(options.tools, options.cwd, options.signal, events);
+  const tools = buildSdkTools(
+    options.tools,
+    options.cwd,
+    options.signal,
+    events,
+    options.permissions,
+    options.approve,
+  );
   const maxSteps = options.config.limits.maxSteps;
 
   let allText = "";

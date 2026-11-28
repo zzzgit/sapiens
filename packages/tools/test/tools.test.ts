@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { globTool, grepTool, readTool } from "../src/index";
+import { bashTool, editTool, globTool, grepTool, readTool, writeTool } from "../src/index";
 
 const tempDirs: string[] = [];
 
@@ -70,6 +70,93 @@ describe("read tool", () => {
   test("rejects missing files", async () => {
     const cwd = makeTempDir();
     await expect(readTool.execute({ path: "missing.txt" }, { cwd })).rejects.toThrow();
+  });
+});
+
+describe("write tool", () => {
+  test("creates files and parent directories", async () => {
+    const cwd = makeTempDir();
+    const output = await writeTool.execute(
+      { path: "src/nested/app.ts", content: "export const x = 1;\n" },
+      { cwd },
+    );
+    expect(output).toBe("Wrote src/nested/app.ts (20 bytes).");
+    expect(await readTool.execute({ path: "src/nested/app.ts" }, { cwd })).toBe(
+      "1| export const x = 1;",
+    );
+  });
+
+  test("overwrites existing files", async () => {
+    const cwd = makeTempDir();
+    writeFile(cwd, "notes.txt", "old\n");
+    await writeTool.execute({ path: "notes.txt", content: "new\n" }, { cwd });
+    expect(await readTool.execute({ path: "notes.txt" }, { cwd })).toBe("1| new");
+  });
+});
+
+describe("edit tool", () => {
+  test("replaces a unique string", async () => {
+    const cwd = makeTempDir();
+    writeFile(cwd, "app.ts", "const value = 1;\nconst other = 2;\n");
+
+    const output = await editTool.execute(
+      { path: "app.ts", oldString: "const value = 1;", newString: "const value = 42;" },
+      { cwd },
+    );
+
+    expect(output).toBe("Edited app.ts: replaced 1 occurrence.");
+    expect(await readTool.execute({ path: "app.ts" }, { cwd })).toContain("const value = 42;");
+  });
+
+  test("requires a unique match unless replaceAll is set", async () => {
+    const cwd = makeTempDir();
+    writeFile(cwd, "app.ts", "a\na\n");
+
+    expect(await editTool.execute({ path: "app.ts", oldString: "a", newString: "b" }, { cwd })).toContain(
+      "appears 2 times",
+    );
+
+    const output = await editTool.execute(
+      { path: "app.ts", oldString: "a", newString: "b", replaceAll: true },
+      { cwd },
+    );
+    expect(output).toBe("Edited app.ts: replaced 2 occurrences.");
+    expect(await readTool.execute({ path: "app.ts" }, { cwd })).toBe("1| b\n2| b");
+  });
+
+  test("reports missing strings", async () => {
+    const cwd = makeTempDir();
+    writeFile(cwd, "app.ts", "alpha\n");
+    const output = await editTool.execute(
+      { path: "app.ts", oldString: "missing", newString: "x" },
+      { cwd },
+    );
+    expect(output).toContain("oldString was not found");
+  });
+});
+
+describe("bash tool", () => {
+  test("runs commands and reports the exit code", async () => {
+    const cwd = makeTempDir();
+    const output = await bashTool.execute({ command: "printf hello" }, { cwd });
+    expect(output).toBe("hello\n\n[exit 0]");
+
+    const failure = await bashTool.execute({ command: "printf nope >&2; exit 3" }, { cwd });
+    expect(failure).toContain("nope");
+    expect(failure).toContain("[exit 3]");
+  });
+
+  test("runs in the workspace and creates files", async () => {
+    const cwd = makeTempDir();
+    await bashTool.execute({ command: "printf contents > generated.txt" }, { cwd });
+    expect(await readTool.execute({ path: "generated.txt" }, { cwd })).toBe("1| contents");
+  });
+
+  test("times out long-running commands", async () => {
+    const cwd = makeTempDir();
+    await expect(
+      bashTool.execute({ command: "sleep 5", timeoutMs: 50 }, { cwd }),
+    ).rejects.toThrow(/timed out/);
   });
 });
 

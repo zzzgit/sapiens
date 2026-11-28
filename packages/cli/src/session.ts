@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import type { SapiensConfig } from "@sapiens/config";
 import {
+  FileSessionStore,
+  PermissionEngine,
   runAgent,
   type AgentMessage,
   type AgentResponseMessage,
 } from "@sapiens/core";
 import { createLanguageModel, type ModelInfo } from "@sapiens/providers";
-import { createToolRegistry, READ_ONLY_TOOLS } from "@sapiens/tools";
+import { ALL_TOOLS, createToolRegistry } from "@sapiens/tools";
 import type { TuiController, TuiModelSummary, TuiTurnRequest, TuiTurnResult } from "@sapiens/tui";
 
 export interface InteractiveSessionOptions {
@@ -16,6 +17,8 @@ export interface InteractiveSessionOptions {
   cwd: string;
   env: Record<string, string | undefined>;
   sessionId?: string;
+  messages?: readonly AgentMessage[];
+  version?: string;
 }
 
 function gitBranch(cwd: string): string | undefined {
@@ -48,18 +51,34 @@ export class InteractiveSession implements TuiController {
   private readonly config: SapiensConfig;
   private readonly modelInfo: ModelInfo;
   private readonly languageModel: ReturnType<typeof createLanguageModel>;
-  private readonly tools = createToolRegistry(READ_ONLY_TOOLS);
-  private messages: AgentMessage[] = [];
+  private readonly tools = createToolRegistry(ALL_TOOLS);
+  private readonly store: FileSessionStore;
+  private readonly permissions: PermissionEngine;
+  private messages: AgentMessage[];
 
   constructor(options: InteractiveSessionOptions) {
     this.config = options.config;
     this.modelInfo = options.modelInfo;
     this.model = modelSummary(options.modelInfo);
     this.cwd = options.cwd;
-    this.sessionId = options.sessionId ?? randomUUID().slice(0, 8);
+    this.store = new FileSessionStore({
+      ...(options.sessionId !== undefined ? { id: options.sessionId } : {}),
+      env: options.env,
+      cwd: options.cwd,
+      model: options.modelInfo.id,
+      provider: options.modelInfo.provider,
+      ...(options.version !== undefined ? { version: options.version } : {}),
+    });
+    this.sessionId = this.store.id;
+    this.messages = [...(options.messages ?? [])];
     this.languageModel = createLanguageModel(options.modelInfo, {
       config: options.config,
       env: options.env,
+    });
+    this.permissions = new PermissionEngine({
+      rules: options.config.permissions,
+      cwd: options.cwd,
+      onAudit: (audit) => this.store.appendAudit(audit),
     });
     const branch = gitBranch(options.cwd);
     if (branch !== undefined) {
@@ -69,6 +88,8 @@ export class InteractiveSession implements TuiController {
 
   async turn(request: TuiTurnRequest): Promise<TuiTurnResult> {
     const user: AgentMessage = { role: "user", content: request.prompt };
+    this.store.appendMessage(user);
+
     const result = await runAgent({
       messages: [...this.messages, user],
       model: this.languageModel,
@@ -78,14 +99,23 @@ export class InteractiveSession implements TuiController {
       cwd: this.cwd,
       signal: request.signal,
       events: request.events,
+      permissions: this.permissions,
+      ...(request.approve !== undefined ? { approve: request.approve } : {}),
     });
 
     const response: AgentResponseMessage[] | undefined = result.messages;
     if (response !== undefined && response.length > 0) {
       this.messages.push(user, ...response);
+      this.store.appendMessages(response);
     } else if (result.stopReason === "model" && result.text.length > 0) {
       this.messages.push(user, { role: "assistant", content: result.text });
+      this.store.appendMessage({ role: "assistant", content: result.text });
     }
+    this.store.appendTurn({
+      stopReason: result.stopReason,
+      steps: result.steps,
+      usage: result.usage,
+    });
 
     return { text: result.text, stopReason: result.stopReason, usage: result.usage };
   }

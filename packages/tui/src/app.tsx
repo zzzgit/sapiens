@@ -24,7 +24,12 @@ import {
   type TranscriptEntry,
   type TranscriptState,
 } from "./transcript";
-import type { TuiController, TuiUsage } from "./types";
+import type {
+  TuiController,
+  TuiPermissionChoice,
+  TuiPermissionRequest,
+  TuiUsage,
+} from "./types";
 
 const KEY_BINDINGS: KeyBinding[] = [
   { name: "return", action: "submit" },
@@ -34,13 +39,18 @@ const KEY_BINDINGS: KeyBinding[] = [
 ];
 
 const HELP =
-  "Commands: /help · /clear · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool.";
+  "Commands: /help · /clear · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: y once · a always (session) · n reject.";
 
 function welcome(version: string): TranscriptState {
   return appendNotice(
     emptyTranscript(),
-    `Sapiens ${version} · read-only agent · type a prompt, or /help for keys`,
+    `Sapiens ${version} · coding agent · type a prompt, or /help for keys`,
   );
+}
+
+interface PendingApproval {
+  request: TuiPermissionRequest;
+  resolve: (choice: TuiPermissionChoice) => void;
 }
 
 export interface AppProps {
@@ -56,11 +66,64 @@ export function App(props: AppProps): JSX.Element {
   const [status, setStatus] = createSignal("ready");
   const [usage, setUsage] = createSignal<TuiUsage>({ ...ZERO_USAGE });
   const [inputLines, setInputLines] = createSignal(1);
+  const [pendingApproval, setPendingApproval] = createSignal<PendingApproval>();
 
   let textarea: TextareaRenderable | undefined;
   let abortController: AbortController | undefined;
   let queued: string | undefined;
   let quitWhenIdle = false;
+  const approvalQueue: PendingApproval[] = [];
+
+  function pumpApprovals(): void {
+    if (pendingApproval() !== undefined) {
+      return;
+    }
+    const next = approvalQueue.shift();
+    if (next !== undefined) {
+      setPendingApproval(next);
+      setStatus("waiting for approval…");
+    }
+  }
+
+  function requestApproval(request: TuiPermissionRequest): Promise<TuiPermissionChoice> {
+    return new Promise((resolve) => {
+      approvalQueue.push({ request, resolve });
+      pumpApprovals();
+    });
+  }
+
+  function resolveApproval(choice: TuiPermissionChoice): void {
+    if (choice === "reject") {
+      rejectPendingApprovals();
+      setStatus("working…");
+      return;
+    }
+    const pending = pendingApproval();
+    if (pending === undefined) {
+      return;
+    }
+    setPendingApproval(undefined);
+    pending.resolve(choice);
+    setStatus("working…");
+    pumpApprovals();
+  }
+
+  function rejectPendingApprovals(): void {
+    while (approvalQueue.length > 0) {
+      approvalQueue.shift()!.resolve("reject");
+    }
+    const pending = pendingApproval();
+    if (pending !== undefined) {
+      setPendingApproval(undefined);
+      pending.resolve("reject");
+    }
+  }
+
+  function abortTurn(): void {
+    rejectPendingApprovals();
+    abortController?.abort();
+    setStatus("aborting…");
+  }
 
   const cost = createMemo(() => formatCost(usage(), props.controller.model.pricing));
   const cwd = createMemo(() => displayPath(props.controller.cwd));
@@ -71,6 +134,7 @@ export function App(props: AppProps): JSX.Element {
   function requestQuit(): void {
     if (busy()) {
       quitWhenIdle = true;
+      rejectPendingApprovals();
       abortController?.abort();
       setStatus("finishing…");
       return;
@@ -86,11 +150,23 @@ export function App(props: AppProps): JSX.Element {
     if (key.eventType === "release") {
       return;
     }
+    if (pendingApproval() !== undefined) {
+      key.preventDefault();
+      if (key.ctrl && key.name === "c") {
+        abortTurn();
+      } else if (key.name === "y") {
+        resolveApproval("once");
+      } else if (key.name === "a") {
+        resolveApproval("session");
+      } else if (key.name === "n" || key.name === "escape") {
+        resolveApproval("reject");
+      }
+      return;
+    }
     if (key.ctrl && key.name === "c") {
       key.preventDefault();
       if (busy()) {
-        abortController?.abort();
-        setStatus("aborting…");
+        abortTurn();
       } else {
         setStatus("press Ctrl-D to quit");
       }
@@ -108,8 +184,7 @@ export function App(props: AppProps): JSX.Element {
     }
     if (key.name === "escape" && busy()) {
       key.preventDefault();
-      abortController?.abort();
-      setStatus("aborting…");
+      abortTurn();
     }
   });
 
@@ -135,6 +210,7 @@ export function App(props: AppProps): JSX.Element {
         prompt: text,
         events,
         signal: controller.signal,
+        approve: requestApproval,
       });
       setUsage((current) => addUsage(current, result.usage));
       setState((current) => finalizeAssistant(current, result.text));
@@ -152,6 +228,7 @@ export function App(props: AppProps): JSX.Element {
       const message = error instanceof Error ? error.message : String(error);
       setState((current) => appendError(current, message));
     } finally {
+      rejectPendingApprovals();
       abortController = undefined;
       setBusy(false);
       setStatus("ready");
@@ -236,6 +313,30 @@ export function App(props: AppProps): JSX.Element {
           {formatTokens(usage().totalTokens)} tok{cost() !== undefined ? ` · ${cost()}` : ""}
         </text>
       </box>
+
+      {pendingApproval() !== undefined ? (
+        <box
+          flexDirection="column"
+          width="100%"
+          flexShrink={0}
+          marginX={1}
+          marginBottom={1}
+          paddingX={1}
+          border
+          borderStyle="rounded"
+          borderColor={props.theme.warn}
+          title=" permission required "
+          titleColor={props.theme.warn}
+        >
+          <text fg={props.theme.fg} wrapMode="word">
+            {pendingApproval()!.request.tool} · {pendingApproval()!.request.action}
+          </text>
+          <text fg={props.theme.muted} wrapMode="word">
+            {pendingApproval()!.request.resource}
+          </text>
+          <text fg={props.theme.muted}>y approve once · a always (session) · n/esc reject</text>
+        </box>
+      ) : null}
 
       <box flexDirection="row" width="100%" flexShrink={0} paddingX={1}>
         <text fg={props.theme.accent}>{"> "}</text>

@@ -13,8 +13,17 @@ import {
   type ModelRegistry,
   type ProviderName,
 } from "@sapiens/providers";
-import { createToolRegistry, READ_ONLY_TOOLS } from "@sapiens/tools";
-import { runAgent, EventBus, type AgentEvents } from "@sapiens/core";
+import { ALL_TOOLS, createToolRegistry } from "@sapiens/tools";
+import {
+  EventBus,
+  FileSessionStore,
+  PermissionEngine,
+  latestSessionId,
+  readSessionMessages,
+  runAgent,
+  type AgentEvents,
+  type AgentMessage,
+} from "@sapiens/core";
 import type { TuiOptions } from "@sapiens/tui";
 import { CLI_VERSION, CliUsageError, HELP_TEXT, parseCliArgs, type CliOptions } from "./args";
 import { attachPlainRenderer, type RenderStreams } from "./render";
@@ -125,6 +134,32 @@ async function resolveModel(options: CliOptions, io: CliIO): Promise<ResolvedMod
   return { config, sources, modelInfo };
 }
 
+function resolveSessionId(options: CliOptions, io: CliIO): string | undefined {
+  if (options.session !== undefined) {
+    return options.session;
+  }
+  if (options.continueSession) {
+    return latestSessionId({ env: io.env });
+  }
+  return undefined;
+}
+
+function openSession(options: CliOptions, io: CliIO, modelInfo: ModelInfo): FileSessionStore {
+  const id = resolveSessionId(options, io);
+  return new FileSessionStore({
+    ...(id !== undefined ? { id } : {}),
+    env: io.env,
+    cwd: options.cwd,
+    model: modelInfo.id,
+    provider: modelInfo.provider,
+    version: CLI_VERSION,
+  });
+}
+
+function loadHistory(io: CliIO, sessionId: string): AgentMessage[] {
+  return readSessionMessages(sessionId, { env: io.env });
+}
+
 function logDebug(io: CliIO, sources: readonly ConfigSource[], modelInfo: ModelInfo): void {
   io.stderr.write(`[debug] config: ${sources.map(describeSource).join(" -> ")}\n`);
   io.stderr.write(
@@ -135,9 +170,6 @@ function logDebug(io: CliIO, sources: readonly ConfigSource[], modelInfo: ModelI
 async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
   if (options.json === true) {
     throw new CliError("NDJSON output lands in M4. Omit --json for now.");
-  }
-  if (options.session !== undefined || options.continueSession) {
-    throw new CliError("Session resume lands in M3. Omit --session/--continue for now.");
   }
 
   const prompt = options.prompt;
@@ -151,12 +183,23 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
   }
 
   const model = createLanguageModel(modelInfo, { config, env: io.env });
-  const tools = createToolRegistry(READ_ONLY_TOOLS);
+  const tools = createToolRegistry(ALL_TOOLS);
+  const session = openSession(options, io, modelInfo);
+  const history = loadHistory(io, session.id);
+  const permissions = new PermissionEngine({
+    rules: config.permissions,
+    cwd: options.cwd,
+    autoApprove: options.yes,
+    onAudit: (audit) => session.appendAudit(audit),
+  });
   const events = new EventBus<AgentEvents>();
   const renderer = attachPlainRenderer(events, io, { debug: options.debug });
 
+  const user: AgentMessage = { role: "user", content: prompt };
+  session.appendMessage(user);
+
   const result = await runAgent({
-    prompt,
+    messages: [...history, user],
     model,
     modelInfo,
     config,
@@ -164,10 +207,23 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
     cwd: options.cwd,
     signal: io.signal,
     events,
+    permissions,
+  });
+
+  if (result.messages !== undefined && result.messages.length > 0) {
+    session.appendMessages(result.messages);
+  } else if (result.text.length > 0) {
+    session.appendMessage({ role: "assistant", content: result.text });
+  }
+  session.appendTurn({
+    stopReason: result.stopReason,
+    steps: result.steps,
+    usage: result.usage,
   });
 
   renderer.finish(result);
   if (options.debug === true) {
+    io.stderr.write(`[debug] session: ${session.id} (${session.filePath})\n`);
     io.stderr.write(
       `[debug] usage: ${result.usage.inputTokens} in / ${result.usage.outputTokens} out / ${result.usage.totalTokens} total\n`,
     );
@@ -185,9 +241,6 @@ async function executeTui(options: CliOptions, io: CliIO): Promise<number> {
   if (options.json === true) {
     throw new CliError("--json is only available with sapiens run.");
   }
-  if (options.session !== undefined || options.continueSession) {
-    throw new CliError("Session resume lands in M3. Omit --session/--continue for now.");
-  }
   if (io.stdin?.isTTY !== true && io.launchTui === undefined) {
     throw new CliError(
       'The interactive TUI requires a TTY. Use sapiens run "<prompt>" for headless mode.',
@@ -199,11 +252,16 @@ async function executeTui(options: CliOptions, io: CliIO): Promise<number> {
     logDebug(io, sources, modelInfo);
   }
 
+  const sessionId = resolveSessionId(options, io);
+  const history = sessionId !== undefined ? loadHistory(io, sessionId) : [];
   const session = new InteractiveSession({
     config,
     modelInfo,
     cwd: options.cwd,
     env: io.env,
+    version: CLI_VERSION,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    messages: history,
   });
   const launch = io.launchTui ?? defaultLaunchTui;
   await launch({ controller: session, version: CLI_VERSION, env: io.env });

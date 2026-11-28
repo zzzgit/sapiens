@@ -70,6 +70,12 @@ export interface SapiensConfig {
 export const DEFAULT_MAX_STEPS = 25;
 
 export const DEFAULT_PERMISSIONS: readonly PermissionRule[] = Object.freeze([
+  { action: "read", resource: "*", effect: "allow" },
+  { action: "glob", resource: "*", effect: "allow" },
+  { action: "grep", resource: "*", effect: "allow" },
+  { action: "edit", resource: "*", effect: "allow" },
+  { action: "bash", resource: "*", effect: "allow" },
+  { action: "todo", resource: "*", effect: "allow" },
   { action: "external_directory", resource: "*", effect: "ask" },
   { action: "webfetch", resource: "*", effect: "ask" },
 ]);

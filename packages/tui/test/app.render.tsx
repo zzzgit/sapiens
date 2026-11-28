@@ -43,6 +43,35 @@ export function fakeController(): FakeController {
   };
 }
 
+export interface ApprovalController extends FakeController {
+  approvals: string[];
+}
+
+export function approvalController(): ApprovalController {
+  const prompts: string[] = [];
+  const approvals: string[] = [];
+  return {
+    prompts,
+    approvals,
+    model: { id: "mock/model", provider: "mock" },
+    cwd: "/tmp/project",
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events, approve }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      const choice = await approve?.({
+        tool: "bash",
+        action: "bash",
+        resource: "rm -rf build",
+      });
+      approvals.push(choice ?? "none");
+      events.emit("text.delta", { text: `decision ${choice ?? "none"}` });
+      return { text: `decision ${choice ?? "none"}`, stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
 function app(controller: TuiController) {
   return (
     <App
@@ -72,6 +101,30 @@ export async function renderConversation(controller: FakeController): Promise<st
     setup.mockInput.pressEnter();
     await setup.waitFor(() => controller.prompts.length > 0);
     return await setup.waitForFrame((frame) => frame.includes("Done."), { maxPasses: 40 });
+  } finally {
+    await setup.dispose();
+  }
+}
+
+export interface ApprovalFrames {
+  modal: string;
+  done: string;
+}
+
+export async function renderApproval(controller: ApprovalController): Promise<ApprovalFrames> {
+  const setup = await testRender(() => app(controller), { width: 80, height: 24 });
+  try {
+    await setup.flush();
+    await setup.mockInput.typeText("clean build");
+    setup.mockInput.pressEnter();
+    const modal = await setup.waitForFrame((frame) => frame.includes("permission required"), {
+      maxPasses: 40,
+    });
+    setup.mockInput.pressKey("y");
+    const done = await setup.waitForFrame((frame) => frame.includes("decision once"), {
+      maxPasses: 40,
+    });
+    return { modal, done };
   } finally {
     await setup.dispose();
   }

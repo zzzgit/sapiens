@@ -1,0 +1,111 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  FileSessionStore,
+  latestSessionId,
+  listSessionIds,
+  readSessionMessages,
+  readSessionRecords,
+  sessionFilePath,
+} from "../src/index";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "sapiens-session-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function location(dir: string): { env: Record<string, string | undefined>; homeDir: string } {
+  return { env: { SAPIENS_SESSIONS_DIR: join(dir, "sessions") }, homeDir: dir };
+}
+
+function usage(input = 1, output = 2) {
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    totalTokens: input + output,
+    cachedInputTokens: 0,
+    reasoningTokens: 0,
+  };
+}
+
+describe("FileSessionStore", () => {
+  test("writes headers, messages, permissions, and turns as JSONL", () => {
+    const dir = makeTempDir();
+    const options = location(dir);
+    const store = new FileSessionStore({
+      ...options,
+      id: "session1",
+      cwd: "/work",
+      model: "mock/model",
+      provider: "mock",
+    });
+
+    store.appendMessage({ role: "user", content: "hello" });
+    store.appendAudit({
+      at: "now",
+      tool: "bash",
+      action: "bash",
+      resource: "ls",
+      decision: "allow",
+      approvedBy: "rule",
+      reason: "rule",
+    });
+    store.appendTurn({ stopReason: "model", steps: 1, usage: usage() });
+
+    expect(store.id).toBe("session1");
+    const records = readSessionRecords("session1", options);
+    expect(records.map((record) => record.type)).toEqual([
+      "session",
+      "message",
+      "permission",
+      "turn",
+    ]);
+    expect(readSessionMessages("session1", options)).toEqual([
+      { role: "user", content: "hello" },
+    ]);
+  });
+
+  test("lists sessions newest first and finds the latest", () => {
+    const dir = makeTempDir();
+    const options = location(dir);
+    const older = new FileSessionStore({
+      ...options,
+      id: "older",
+      cwd: "/work",
+      model: "m",
+      provider: "mock",
+    });
+    older.appendMessage({ role: "user", content: "old" });
+    utimesSync(older.filePath, new Date(1_000), new Date(1_000));
+
+    const newer = new FileSessionStore({
+      ...options,
+      id: "newer",
+      cwd: "/work",
+      model: "m",
+      provider: "mock",
+    });
+    newer.appendMessage({ role: "user", content: "new" });
+    utimesSync(newer.filePath, new Date(2_000), new Date(2_000));
+
+    expect(listSessionIds(options)).toEqual(["newer", "older"]);
+    expect(latestSessionId(options)).toBe("newer");
+  });
+
+  test("returns no messages for missing sessions and rejects unsafe ids", () => {
+    const options = location(makeTempDir());
+    expect(readSessionMessages("missing", options)).toEqual([]);
+    expect(() => sessionFilePath("../escape", options)).toThrow(/Invalid session id/);
+  });
+});

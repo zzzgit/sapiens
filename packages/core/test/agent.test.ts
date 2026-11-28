@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4StreamPart, LanguageModelV4Usage } from "@ai-sdk/provider";
-import { loadConfig, type SapiensConfig } from "@sapiens/config";
-import { createToolRegistry, readTool } from "@sapiens/tools";
+import { DEFAULT_PERMISSIONS, loadConfig, type SapiensConfig } from "@sapiens/config";
+import { createToolRegistry, readTool, writeTool } from "@sapiens/tools";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import {
   DOOM_LOOP_THRESHOLD,
   EventBus,
+  PermissionEngine,
   runAgent,
   buildSystemPrompt,
   type AgentEvents,
@@ -211,6 +212,92 @@ describe("runAgent", () => {
     await expect(runAgent(base)).rejects.toThrow(/exactly one/);
   });
 
+  test("denies outside-workspace edits without an approver", async () => {
+    const cwd = makeTempDir();
+    const outside = join(makeTempDir(), "outside.txt");
+    const events = new EventBus<AgentEvents>();
+    const permissionEvents: string[] = [];
+    events.on("permission.request", ({ tool }) => permissionEvents.push(`request:${tool}`));
+
+    const result = await runAgent({
+      prompt: "Write the file",
+      model: mockModel([
+        toolCallResponse("call-1", "write", { path: outside, content: "x" }),
+        textResponse("I could not write it."),
+      ]),
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([writeTool]),
+      cwd,
+      events,
+      permissions: new PermissionEngine({ rules: [...DEFAULT_PERMISSIONS], cwd }),
+    });
+
+    expect(result.text).toBe("I could not write it.");
+    expect(existsSync(outside)).toBe(false);
+    expect(permissionEvents).toEqual([]);
+  });
+
+  test("asks for approval and runs the tool once approved", async () => {
+    const cwd = makeTempDir();
+    const outside = join(makeTempDir(), "outside.txt");
+    const events = new EventBus<AgentEvents>();
+    const permissionEvents: string[] = [];
+    events.on("permission.request", ({ action }) => permissionEvents.push(`request:${action}`));
+    events.on("permission.result", ({ approval }) => permissionEvents.push(`result:${approval}`));
+    const approvals: string[] = [];
+
+    const result = await runAgent({
+      prompt: "Write the file",
+      model: mockModel([
+        toolCallResponse("call-1", "write", { path: outside, content: "approved" }),
+        textResponse("Done."),
+      ]),
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([writeTool]),
+      cwd,
+      events,
+      permissions: new PermissionEngine({ rules: [...DEFAULT_PERMISSIONS], cwd }),
+      approve: async (request) => {
+        approvals.push(request.resource);
+        return "once";
+      },
+    });
+
+    expect(result.text).toBe("Done.");
+    expect(existsSync(outside)).toBe(true);
+    expect(approvals).toEqual([outside]);
+    expect(permissionEvents).toEqual(["request:edit", "result:once"]);
+  });
+
+  test("runs workspace edits without prompting", async () => {
+    const cwd = makeTempDir();
+    const target = join(cwd, "inside.txt");
+    const approvals: string[] = [];
+
+    const result = await runAgent({
+      prompt: "Write the file",
+      model: mockModel([
+        toolCallResponse("call-1", "write", { path: "inside.txt", content: "hello" }),
+        textResponse("Done."),
+      ]),
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([writeTool]),
+      cwd,
+      permissions: new PermissionEngine({ rules: [...DEFAULT_PERMISSIONS], cwd }),
+      approve: async (request) => {
+        approvals.push(request.resource);
+        return "once";
+      },
+    });
+
+    expect(result.text).toBe("Done.");
+    expect(existsSync(target)).toBe(true);
+    expect(approvals).toEqual([]);
+  });
+
   test("reports aborts", async () => {
     const cwd = makeTempDir();
     const controller = new AbortController();
@@ -231,17 +318,18 @@ describe("runAgent", () => {
 });
 
 describe("buildSystemPrompt", () => {
-  test("states the read-only milestone and lists the tools", () => {
+  test("describes the act tools and permission posture", () => {
     const prompt = buildSystemPrompt({
       cwd: "/work",
       modelId: "mock/mock-model",
-      tools: [readTool],
+      tools: [readTool, writeTool],
       platform: "test",
     });
 
-    expect(prompt).toContain("read-only");
+    expect(prompt).toContain("modify the workspace");
     expect(prompt).toContain("/work");
     expect(prompt).toContain("- read:");
-    expect(prompt).not.toContain("- bash:");
+    expect(prompt).toContain("- write:");
+    expect(prompt).toContain("approval");
   });
 });

@@ -52,7 +52,11 @@ function memoryIo(
       isTTY: false,
     },
     stdin: { isTTY: options.isTTY ?? false },
-    env: { XDG_CONFIG_HOME: join(cwd, ".config"), ...options.env },
+    env: {
+      XDG_CONFIG_HOME: join(cwd, ".config"),
+      SAPIENS_SESSIONS_DIR: join(cwd, ".sessions"),
+      ...options.env,
+    },
     cwd,
   };
   if (options.chooseModel !== undefined) {
@@ -85,6 +89,19 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["-v"]).command).toBe("version");
     expect(parseCliArgs([]).command).toBe("tui");
     expect(parseCliArgs(["--no-tui"]).command).toBe("help");
+  });
+
+  test("parses session and approval flags", () => {
+    const resumed = parseCliArgs(["run", "hi", "--session", "abc123", "--yes"]);
+    expect(resumed).toMatchObject({
+      command: "run",
+      session: "abc123",
+      yes: true,
+      continueSession: false,
+    });
+
+    const continued = parseCliArgs(["tui", "--continue"]);
+    expect(continued).toMatchObject({ command: "tui", continueSession: true });
   });
 
   test("parses the tui command", () => {
@@ -135,10 +152,6 @@ describe("runCli", () => {
     const json = memoryIo({ env: { ANTHROPIC_API_KEY: "x" } });
     expect(await runCli(["run", "hello", "--json"], json.io)).toBe(1);
     expect(json.stderr()).toContain("M4");
-
-    const session = memoryIo({ env: { ANTHROPIC_API_KEY: "x" } });
-    expect(await runCli(["run", "hello", "--continue"], session.io)).toBe(1);
-    expect(session.stderr()).toContain("M3");
   });
 
   test("rejects unknown providers and model/provider conflicts", async () => {
@@ -172,6 +185,20 @@ describe("runCli", () => {
     expect(launched!.controller.model.provider).toBe("anthropic");
     expect(launched!.controller.sessionId).toMatch(/^[0-9a-f-]{8}$/);
     expect(launched!.version).toBe("0.1.0");
+  });
+
+  test("resumes a requested session id in the TUI", async () => {
+    let launched: TuiOptions | undefined;
+    const testIo = memoryIo({
+      env: { ANTHROPIC_API_KEY: "x" },
+      isTTY: true,
+      launchTui: async (tui) => {
+        launched = tui;
+      },
+    });
+
+    expect(await runCli(["tui", "--session", "abcd1234"], testIo.io)).toBe(0);
+    expect(launched!.controller.sessionId).toBe("abcd1234");
   });
 
   test("refuses the TUI without a TTY", async () => {

@@ -13,6 +13,18 @@ describe("App", () => {
     expect(frame).toContain("Enter send");
   });
 
+  test("shows an inline permission modal and approves with y", async () => {
+    const { approvalController, renderApproval } = await import("./app.render");
+    const controller = approvalController();
+    const frames = await renderApproval(controller);
+
+    expect(frames.modal).toContain("permission required");
+    expect(frames.modal).toContain("bash");
+    expect(frames.modal).toContain("rm -rf build");
+    expect(controller.approvals).toEqual(["once"]);
+    expect(frames.done).toContain("decision once");
+  });
+
   test("sends a prompt and renders streamed text and tool cards", async () => {
     const { fakeController, renderConversation } = await import("./app.render");
     const controller = fakeController();

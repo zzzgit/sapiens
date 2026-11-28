@@ -3,6 +3,7 @@ import type { ModelInfo, NormalizedUsage } from "@sapiens/providers";
 import type { ToolRegistry } from "@sapiens/tools";
 import type { AssistantModelMessage, LanguageModel, ModelMessage, ToolModelMessage } from "ai";
 import type { AgentEvents, EventBus } from "./events";
+import type { PermissionApprover, PermissionEngine } from "./permissions";
 
 export type AgentStopReason = "model" | "step-limit" | "doom-loop" | "aborted" | "error";
 
@@ -20,6 +21,8 @@ export interface AgentRunOptions {
   signal?: AbortSignal;
   events?: EventBus<AgentEvents>;
   maxRetries?: number;
+  permissions?: PermissionEngine;
+  approve?: PermissionApprover;
 }
 
 export interface AgentResult {
