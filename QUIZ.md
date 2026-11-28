@@ -26,8 +26,9 @@ The **headless CLI** (`sapiens run`) and the **interactive TUI** (`sapiens`).
 
 <details><summary>Answer</summary>
 
-**M0–M4** only: scaffold, read-only agent, TUI shell, act tools + committed
-scrollback, and context management. M4.5 and later are post-v1.
+**M0–M4** only: scaffold, read-only agent, TUI shell, act tools + permissions,
+and context management. M4.5 and later are post-v1; the split-footer `mini` mode
+is post-v1.
 </details>
 
 ### Q4. Name the non-goals for v1.
@@ -198,16 +199,19 @@ TUI preferences (theme, reduced motion, mouse) live separately in
 
 <details><summary>Answer</summary>
 
-**OpenTUI** rendered with **Solid.js** (chosen over Ink and neo-blessed).
+**OpenTUI** rendered with **Solid.js** (chosen over Ink and neo-blessed). The
+normal TUI leaves OpenTUI's `screenMode` unset, so the `alternate-screen` default
+applies.
 </details>
 
-### Q22. What scrollback model is targeted, and what is the fallback?
+### Q22. What screen and scrollback model does normal mode use, and where does the hybrid model live?
 
 <details><summary>Answer</summary>
 
-**Hybrid commit-on-complete**: finished turns are committed to native terminal
-scrollback, while a small live region renders the in-progress turn. If OpenTUI
-cannot commit output to native scrollback, fall back to an **internal scrollbox**.
+Normal mode uses the **alternate screen** with the whole transcript in an
+**internal scrollbox**; the app owns scrolling, search, and copy. The **hybrid
+commit-on-complete** model (finished turns printed to native scrollback) is
+reserved for the post-v1 **mini mode**, which uses OpenTUI's `split-footer`.
 </details>
 
 ### Q23. How is large tool output handled?
@@ -313,10 +317,11 @@ Integration tests against real providers are opt-in; CI is hermetic via `bun tes
 
 <details><summary>Answer</summary>
 
-M0 scaffold → M1 read-only agent → M2 TUI shell (read-only) → M3 act tools +
-committed scrollback → M4 context → **M4.5 sandbox** → M5 extensibility → M6 server.
-v1 ships **M0–M4**; later milestones are post-v1. `patch` and `task`/subagents are
-v2.
+M0 scaffold → M1 read-only agent → M2 TUI shell (read-only, alternate screen) →
+M3 act tools + permissions → M4 context → **M4.5 sandbox** → M5 extensibility →
+M6 server. v1 ships **M0–M4**; later milestones are post-v1. The split-footer
+mini mode with commit-on-complete native scrollback is post-v1. `patch` and
+`task`/subagents are v2.
 </details>
 
 ---

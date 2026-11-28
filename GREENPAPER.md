@@ -22,7 +22,8 @@ as settled.** All rows below are currently Confirmed.
 | v1 scope | Headless CLI + interactive TUI | Confirmed |
 | Extensibility | Core tools only; MCP/subagents/skills/plugins post-v1 | Confirmed |
 | TUI stack | OpenTUI rendered with Solid.js | Confirmed |
-| Scrollback | Hybrid commit-on-complete | Confirmed |
+| Screen mode | Normal TUI uses OpenTUI's default `alternate-screen` | Confirmed |
+| Scrollback | Alt-screen transcript in an internal scrollbox; hybrid commit-on-complete is the post-v1 mini mode | Confirmed |
 | Large output | Cards + modal pager | Confirmed |
 | TUI prefs | Separate `~/.config/sapiens/tui.json` | Confirmed |
 | Themes | Built-in light/dark + `auto` | Confirmed |
@@ -60,7 +61,7 @@ as settled.** All rows below are currently Confirmed.
 | Compaction detail | Preserve paths, decisions, tests, open tasks | Confirmed |
 | Retention | Keep sessions forever | Confirmed |
 | Snapshot format | JSONL event parts (opencode-like) | Confirmed |
-| OpenTUI fallback | Internal scrollbox | Confirmed |
+| Mini mode | Post-v1 `sapiens mini`; split-footer main screen with commit-on-complete | Confirmed |
 | Pager keys | Reuse transcript keymap | Confirmed |
 | Sandbox timing | M4.5, before extensibility | Confirmed |
 | Ops | Logging, tracing, test strategy | Confirmed |
@@ -314,8 +315,9 @@ aborted, or limit-reached). `--json` consumers should read events for detail.
 
 ## 11. Terminal UI (TUI)
 
-The primary experience: an interactive terminal app, streaming the agent's work
-with minimal friction while preserving native scrollback and copy/paste.
+The primary experience: an interactive terminal app rendered on the terminal's
+alternate screen, streaming the agent's work with minimal friction while keeping
+scrolling, search, and copy/paste inside the app.
 
 ### 11.1 Framework
 
@@ -330,7 +332,7 @@ front-end agnostic.
 ### 11.2 Layout
 
 ```
-   … earlier turns, committed to the native terminal scrollback …
+   … transcript viewport (internal scrollbox, alternate screen) …
 ┌ live region ───────────────────────────────────────────────────────────┐
 │ status: model · provider · session · branch · tokens/cost              │
 │   ▸ assistant text (markdown, streaming)                               │
@@ -340,8 +342,11 @@ front-end agnostic.
 └ hints: Enter send · Shift+Enter newline · Ctrl-C abort · /help ────────┘
 ```
 
-- **Committed history**: finished turns are printed into native scrollback; the
-  terminal handles scrolling, search, and copy/paste for them.
+- **Transcript viewport**: the alternate screen hosts an internal scrollbox;
+  finished turns stay in the transcript, and the app owns scrolling, search, and
+  copy/paste.
+- **Alternate screen**: launch enters the terminal's alternate screen; quitting
+  restores the primary buffer, so the user's shell history is untouched.
 - **Live region**: the active turn only — status line, streaming text, tool cards,
   permission prompts, and the input editor.
 - **Status bar**: model/provider, session id, cwd + git branch, live token/cost.
@@ -368,36 +373,45 @@ front-end agnostic.
   "show full" action that opens a **modal pager** that reuses the transcript
   keymap (including `Ctrl-F` search). Never dump unbounded text into the
   transcript.
-- **Copy**: native selection works for committed history; provide an OSC 52
+- **Copy**: support renderer selection across the transcript plus an OSC 52
   "copy" action for the live region and tool cards.
 - Session picker for `--continue`/resume.
 - Graceful degradation: `--no-tui`, `NO_COLOR`, and non-TTY fall back to the
   plain streaming renderer.
 
-### 11.4 Scrollback & Paging
+### 11.4 Screen Mode, Scrollback & Paging
 
-**Target: hybrid commit-on-complete.** The transcript is not a single
-alt-screen viewport. Instead:
+**Normal mode (v1): alternate screen.** The default `sapiens` TUI leaves
+OpenTUI's `screenMode` unset, so its default `"alternate-screen"` applies —
+mirroring opencode's full TUI. The transcript is an internal scrollbox owned by
+the app:
 
-- A small **live region** at the bottom renders the in-progress turn.
-- When a turn (or message part) finishes, it is **committed to the primary
-  buffer** at the current terminal width, then removed from the live region.
-- The terminal owns scrolling, history, search, and copy for committed output.
-- **Modals** (permission, pager, session picker) render in a temporary alt-screen
-  overlay or within the live region — never by taking over the transcript.
+- Enter the alternate screen on launch; restore the primary buffer on quit and
+  from crash/`SIGINT` cleanup paths.
+- A small **live region** at the bottom renders the in-progress turn; when it
+  finishes, it folds into the transcript rather than printing to the primary
+  buffer.
+- **Modals** (permission, pager, session picker) are overlays inside the
+  alternate screen; they never take over the transcript or the primary buffer.
+- The app owns selection and copy (see 11.3); the user's shell history is
+  untouched when the TUI exits.
+
+**Mini mode (post-v1): split-footer commit-on-complete.** Mirror opencode's
+`opencode mini` with a separate `sapiens mini` front-end: OpenTUI
+`screenMode: "split-footer"` on the primary buffer, a small footer for the live
+turn, and finished turns committed to native terminal scrollback. This is where
+the previously confirmed hybrid model lives; it is also the committed-output
+spike. Not part of v1.
 
 Implementation notes:
 
-- **Fallback (confirmed)**: if OpenTUI cannot commit output to native scrollback,
-  ship the internal scrollbox and revisit commit-to-native later.
-- **Spike required**: confirm OpenTUI exposes (or can be extended with) a
-  committed/static output surface. This is the main technical risk for the
-  hybrid model.
 - **Virtualization**: render only visible message parts plus a small overscan;
   memoize cards per part id.
 - **Batching**: coalesce `text.delta` into ~30–60fps frames to keep redraw cheap.
-- **Resize**: reflow the live region only; already-committed history stays at the
-  width it was written (acceptable and expected, like any terminal output).
+- **Resize**: reflow the transcript; long transcripts may reflow lazily to stay
+  responsive.
+- **Committed-output spike (mini only)**: confirm OpenTUI's `split-footer` mode
+  can commit static output to native scrollback before scheduling that mode.
 
 ### 11.5 Theming & UI State
 
@@ -426,9 +440,11 @@ Implementation notes:
   only re-render the affected nodes instead of the whole transcript.
 - **Accessible defaults**: works without mouse, without color, in narrow widths.
 
-**Confirmed:** pin OpenTUI/Solid versions; the internal scrollbox is the fallback;
-the modal pager reuses the transcript keymap. The committed-output spike is an
-implementation task, not an open decision.
+**Confirmed:** pin OpenTUI/Solid versions; normal mode uses OpenTUI's default
+`alternate-screen` with the internal scrollbox as the transcript; the modal pager
+reuses the transcript keymap. The hybrid commit-to-native model is scoped to the
+post-v1 mini mode, and its committed-output spike is an implementation task, not
+an open decision.
 
 ## 12. Extensibility (post-v1)
 
@@ -530,28 +546,28 @@ v1 ships **M0–M4**; M4.5 and later are post-v1.
 
 - **M0 — Scaffold**: Bun workspace, config loader, provider wiring, model registry.
 - **M1 — Read-only agent**: agent loop + `read/glob/grep` + plain streaming CLI + `run`.
-- **M2 — TUI shell**: transcript in an internal scrollbox (fallback model),
+- **M2 — TUI shell**: alternate-screen transcript in an internal scrollbox,
   streaming text, input, tool cards, status bar over the read-only agent;
   `sapiens` launches it.
-- **M3 — Act + committed scrollback**: `bash`, `write`, `edit`, permission engine
-  + inline TUI approval modals, session persistence, and commit-on-complete
-  output to native scrollback.
+- **M3 — Act tools + permissions**: `bash`, `write`, `edit`, permission engine
+  + inline TUI approval modals, and session persistence.
 - **M4 — Context**: compaction/pruning, `todo`, `webfetch`, JSON events, cost meter.
 - **M4.5 — Sandbox**: OS-level confinement (Seatbelt / bubblewrap-landlock /
   container) behind the `Sandbox` seam.
 - **M5 — Extensibility**: MCP, custom commands, skills, plugins.
 - **M6 — Server**: client/server protocol for multiple front-ends.
 
-Deferred to v2: `patch` and `task`/subagents.
+Deferred to v2: `patch` and `task`/subagents. The `sapiens mini` front-end
+(split-footer, commit-on-complete native scrollback) ships post-v1.
 
 Each milestone ships with tests and a short changelog.
 
 ## 17. Open Questions (summary)
 
 **None for v1.** All decisions above are ratified in the Decision Log. The
-remaining unknowns are implementation tasks, not choices: the OpenTUI
-committed-output spike, compaction prompt/size tuning, and the standard details
-of the NDJSON event names. Add new questions here as **Proposed** and ratify
+remaining unknowns are implementation tasks, not choices: the post-v1 OpenTUI
+committed-output spike for mini mode, compaction prompt/size tuning, and the
+standard details of the NDJSON event names. Add new questions here as **Proposed** and ratify
 before treating them as settled.
 
 ## 18. Agent Design Notes
