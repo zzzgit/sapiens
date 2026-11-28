@@ -5,5 +5,14 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sapiens/config": "workspace:*",
+    "@sapiens/providers": "workspace:*",
+    "@sapiens/tools": "workspace:*",
+    "ai": "^7.0.184"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "^4.0.39"
   }
 }

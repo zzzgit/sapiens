@@ -1,0 +1,179 @@
+import { loadConfig, type ConfigSource, type RawConfig } from "@sapiens/config";
+import {
+  createLanguageModel,
+  loadModelRegistry,
+  PROVIDER_NAMES,
+  selectModel,
+  type ModelInfo,
+  type ModelRegistry,
+  type ProviderName,
+} from "@sapiens/providers";
+import { createToolRegistry, READ_ONLY_TOOLS } from "@sapiens/tools";
+import { runAgent, EventBus, type AgentEvents } from "@sapiens/core";
+import { CLI_VERSION, CliUsageError, HELP_TEXT, parseCliArgs, type CliOptions } from "./args";
+import { attachPlainRenderer, type RenderStreams } from "./render";
+
+export interface CliIO extends RenderStreams {
+  env: Record<string, string | undefined>;
+  cwd: string;
+  signal?: AbortSignal;
+  chooseModel?: (candidates: readonly ModelInfo[]) => Promise<ModelInfo | undefined>;
+  onModelChosen?: (modelId: string) => void;
+}
+
+class CliError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CliError";
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function describeSource(source: ConfigSource): string {
+  switch (source.kind) {
+    case "defaults":
+      return "defaults";
+    case "global":
+      return `global(${source.path})`;
+    case "project":
+      return `project(${source.path})`;
+    case "env":
+      return `env(${source.keys.join(",")})`;
+    case "flags":
+      return "flags";
+  }
+}
+
+function pickProviderModel(registry: ModelRegistry, provider: ProviderName): ModelInfo {
+  const models = registry.models.filter((model) => model.provider === provider);
+  if (models.length === 0) {
+    throw new CliError(
+      `No models are registered for provider "${provider}". Add one to ~/.config/sapiens/models.json.`,
+    );
+  }
+  return models.find((model) => model.default === true) ?? models[0]!;
+}
+
+function validateProvider(provider: string): ProviderName {
+  if (!PROVIDER_NAMES.includes(provider as ProviderName)) {
+    throw new CliError(
+      `Unknown provider "${provider}". Choose one of: ${PROVIDER_NAMES.join(", ")}.`,
+    );
+  }
+  return provider as ProviderName;
+}
+
+async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
+  if (options.json === true) {
+    throw new CliError("NDJSON output lands in M4. Omit --json for now.");
+  }
+  if (options.session !== undefined || options.continueSession) {
+    throw new CliError("Session resume lands in M3. Omit --session/--continue for now.");
+  }
+
+  const prompt = options.prompt;
+  if (prompt === undefined) {
+    throw new CliUsageError('A prompt is required: sapiens run "<prompt>".');
+  }
+
+  const flags: RawConfig = {};
+  if (options.model !== undefined) {
+    flags.model = options.model;
+  }
+  const { config, sources } = loadConfig({ cwd: options.cwd, env: io.env, flags });
+  const registry = loadModelRegistry({ env: io.env });
+
+  let selection = selectModel(registry, { config, env: io.env });
+  if (options.provider !== undefined) {
+    const provider = validateProvider(options.provider);
+    if (options.model !== undefined) {
+      if (selection.kind === "model" && selection.model.provider !== provider) {
+        throw new CliError(
+          `--model ${selection.model.id} belongs to "${selection.model.provider}", but --provider ${provider} was requested.`,
+        );
+      }
+    } else {
+      selection = { kind: "model", model: pickProviderModel(registry, provider) };
+    }
+  }
+
+  let modelInfo: ModelInfo;
+  if (selection.kind === "model") {
+    modelInfo = selection.model;
+  } else {
+    if (io.chooseModel === undefined) {
+      throw new CliError(
+        `Multiple providers are configured. Pass --provider or --model. Candidates: ${selection.candidates
+          .map((model) => model.id)
+          .join(", ")}.`,
+      );
+    }
+    const chosen = await io.chooseModel(selection.candidates);
+    if (chosen === undefined) {
+      throw new CliError("No model selected.");
+    }
+    modelInfo = chosen;
+    io.onModelChosen?.(chosen.id);
+  }
+
+  if (options.debug === true) {
+    io.stderr.write(`[debug] config: ${sources.map(describeSource).join(" -> ")}\n`);
+    io.stderr.write(
+      `[debug] model: ${modelInfo.id} (${modelInfo.provider}, ${modelInfo.contextWindow} tokens)\n`,
+    );
+  }
+
+  const model = createLanguageModel(modelInfo, { config, env: io.env });
+  const tools = createToolRegistry(READ_ONLY_TOOLS);
+  const events = new EventBus<AgentEvents>();
+  const renderer = attachPlainRenderer(events, io, { debug: options.debug });
+
+  const result = await runAgent({
+    prompt,
+    model,
+    modelInfo,
+    config,
+    tools,
+    cwd: options.cwd,
+    signal: io.signal,
+    events,
+  });
+
+  renderer.finish(result);
+  if (options.debug === true) {
+    io.stderr.write(
+      `[debug] usage: ${result.usage.inputTokens} in / ${result.usage.outputTokens} out / ${result.usage.totalTokens} total\n`,
+    );
+  }
+
+  return result.stopReason === "model" ? 0 : 1;
+}
+
+export async function runCli(argv: readonly string[], io: CliIO): Promise<number> {
+  let options: CliOptions;
+  try {
+    options = parseCliArgs(argv, io.cwd);
+  } catch (error) {
+    io.stderr.write(`sapiens: ${errorMessage(error)}\n\n${HELP_TEXT}`);
+    return 1;
+  }
+
+  if (options.command === "help") {
+    io.stdout.write(HELP_TEXT);
+    return 0;
+  }
+  if (options.command === "version") {
+    io.stdout.write(`sapiens ${CLI_VERSION}\n`);
+    return 0;
+  }
+
+  try {
+    return await executeRun(options, io);
+  } catch (error) {
+    io.stderr.write(`sapiens: ${errorMessage(error)}\n`);
+    return 1;
+  }
+}

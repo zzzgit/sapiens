@@ -14,6 +14,11 @@ export {
 } from "./loader";
 export { resolveConfigLayers } from "./merge";
 export {
+  persistModelChoice,
+  resolveGlobalConfigPath,
+  type PersistModelChoiceOptions,
+} from "./persist";
+export {
   DEFAULT_MAX_STEPS,
   DEFAULT_PERMISSIONS,
   PERMISSION_ACTIONS,

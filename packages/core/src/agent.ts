@@ -1,0 +1,273 @@
+import { classifyProviderError, normalizeUsage, type NormalizedUsage } from "@sapiens/providers";
+import type { ToolDefinition, ToolRegistry } from "@sapiens/tools";
+import {
+  stepCountIs,
+  streamText,
+  tool,
+  type StepResult,
+  type StopCondition,
+  type ToolSet,
+} from "ai";
+import { EventBus, type AgentEvents } from "./events";
+import { buildSystemPrompt } from "./prompt";
+import type { AgentResult, AgentRunOptions, AgentStopReason } from "./types";
+
+export const DOOM_LOOP_THRESHOLD = 3;
+
+const EMPTY_USAGE: NormalizedUsage = {
+  inputTokens: 0,
+  outputTokens: 0,
+  totalTokens: 0,
+  cachedInputTokens: 0,
+  reasoningTokens: 0,
+};
+
+function addUsage(left: NormalizedUsage, right: NormalizedUsage): NormalizedUsage {
+  return {
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    totalTokens: left.totalTokens + right.totalTokens,
+    cachedInputTokens: left.cachedInputTokens + right.cachedInputTokens,
+    reasoningTokens: left.reasoningTokens + right.reasoningTokens,
+  };
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.length > 0) {
+    return error.message;
+  }
+  if (typeof error === "string") {
+    return error;
+  }
+  return String(error);
+}
+
+function fatalErrorMessage(error: unknown): string {
+  const info = classifyProviderError(error);
+  switch (info.kind) {
+    case "auth":
+      return `${info.message} Check the provider API key and credentials.`;
+    case "rate-limit":
+      return `${info.message} Wait and retry, or check the provider rate limits.`;
+    case "context-overflow":
+      return `${info.message} The conversation is too large for this model.`;
+    case "network":
+      return `${info.message} Check network connectivity and the provider base URL.`;
+    default:
+      return info.message;
+  }
+}
+
+function detectDoomLoop(steps: readonly StepResult<ToolSet>[]): boolean {
+  const counts = new Map<string, number>();
+  for (const step of steps) {
+    for (const call of step.toolCalls) {
+      const signature = `${call.toolName}:${JSON.stringify(call.input)}`;
+      const count = (counts.get(signature) ?? 0) + 1;
+      if (count >= DOOM_LOOP_THRESHOLD) {
+        return true;
+      }
+      counts.set(signature, count);
+    }
+  }
+  return false;
+}
+
+function buildSdkTools(
+  registry: ToolRegistry,
+  cwd: string,
+  signal: AbortSignal | undefined,
+  events: EventBus<AgentEvents>,
+): ToolSet {
+  const tools: ToolSet = {};
+  for (const [name, definition] of registry) {
+    tools[name] = tool({
+      description: definition.description,
+      inputSchema: definition.inputSchema,
+      execute: async (input, options) => {
+        const started = performance.now();
+        events.emit("tool.start", { id: options.toolCallId, name, input });
+        try {
+          const output = await definition.execute(input, {
+            cwd,
+            signal: options.abortSignal ?? signal,
+          });
+          events.emit("tool.end", {
+            id: options.toolCallId,
+            name,
+            output,
+            durationMs: Math.round(performance.now() - started),
+            isError: false,
+          });
+          return output;
+        } catch (error) {
+          const message = errorMessage(error);
+          events.emit("tool.end", {
+            id: options.toolCallId,
+            name,
+            output: message,
+            durationMs: Math.round(performance.now() - started),
+            isError: true,
+          });
+          return `Error: ${message}`;
+        }
+      },
+    });
+  }
+  return tools;
+}
+
+function finish(
+  events: EventBus<AgentEvents>,
+  result: AgentResult,
+): AgentResult {
+  events.emit("turn.finish", {
+    stopReason: result.stopReason,
+    steps: result.steps,
+    usage: result.usage,
+  });
+  return result;
+}
+
+export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
+  const events = options.events ?? new EventBus<AgentEvents>();
+  const tools = buildSdkTools(options.tools, options.cwd, options.signal, events);
+  const maxSteps = options.config.limits.maxSteps;
+
+  let allText = "";
+  let lastStepText = "";
+  let stepCount = 0;
+  let usage = EMPTY_USAGE;
+  let aborted = options.signal?.aborted === true;
+  let doomLoop = false;
+
+  const doomLoopStop: StopCondition<ToolSet> = ({ steps }) => {
+    doomLoop = detectDoomLoop(steps);
+    return doomLoop;
+  };
+
+  try {
+    const result = streamText({
+      model: options.model,
+      system: buildSystemPrompt({
+        cwd: options.cwd,
+        modelId: options.modelInfo.id,
+        tools: [...options.tools.values()] as readonly ToolDefinition[],
+      }),
+      prompt: options.prompt,
+      tools,
+      stopWhen: [stepCountIs(maxSteps), doomLoopStop],
+      abortSignal: options.signal,
+      maxRetries: options.maxRetries ?? 2,
+      onError: ({ error }) => {
+        events.emit("error", { message: errorMessage(error), fatal: false });
+      },
+    });
+
+    for await (const part of result.fullStream) {
+      switch (part.type) {
+        case "start-step": {
+          stepCount += 1;
+          lastStepText = "";
+          events.emit("step.start", { step: stepCount });
+          break;
+        }
+        case "text-delta": {
+          allText += part.text;
+          lastStepText += part.text;
+          events.emit("text.delta", { text: part.text });
+          break;
+        }
+        case "reasoning-delta": {
+          events.emit("reasoning.delta", { text: part.text });
+          break;
+        }
+        case "finish-step": {
+          const stepUsage = normalizeUsage(part.usage);
+          usage = addUsage(usage, stepUsage);
+          events.emit("step.finish", {
+            step: stepCount,
+            finishReason: part.finishReason,
+            usage: stepUsage,
+          });
+          break;
+        }
+        case "finish": {
+          usage = normalizeUsage(part.totalUsage);
+          events.emit("usage", usage);
+          break;
+        }
+        case "abort": {
+          aborted = true;
+          break;
+        }
+        case "error": {
+          events.emit("error", { message: errorMessage(part.error), fatal: false });
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    let stopReason: AgentStopReason = "model";
+    if (aborted || options.signal?.aborted === true) {
+      stopReason = "aborted";
+    } else if (doomLoop) {
+      stopReason = "doom-loop";
+    } else {
+      try {
+        if ((await result.stoppedBy) === "stop-condition") {
+          stopReason = "step-limit";
+        }
+      } catch {
+        // An unavailable stop reason falls back to a natural model stop.
+      }
+    }
+
+    let finalText = lastStepText.length > 0 ? lastStepText : allText;
+    try {
+      const text = await result.text;
+      if (text.length > 0) {
+        finalText = text;
+      }
+    } catch {
+      // Aborted or failed streams keep the text accumulated from deltas.
+    }
+
+    try {
+      usage = normalizeUsage(await result.usage);
+    } catch {
+      // Keep the per-step total when the total usage is unavailable.
+    }
+
+    let finishReason: string | undefined;
+    try {
+      finishReason = await result.finishReason;
+    } catch {
+      // Leave the finish reason unset when the stream ended abnormally.
+    }
+
+    return finish(events, {
+      text: finalText,
+      steps: stepCount,
+      usage,
+      stopReason,
+      ...(finishReason !== undefined ? { finishReason } : {}),
+    });
+  } catch (error) {
+    const wasAborted = options.signal?.aborted === true;
+    const message = fatalErrorMessage(error);
+    events.emit("error", { message, fatal: !wasAborted });
+    const result: AgentResult = {
+      text: allText,
+      steps: stepCount,
+      usage,
+      stopReason: wasAborted ? "aborted" : "error",
+    };
+    if (!wasAborted) {
+      result.error = message;
+    }
+    return finish(events, result);
+  }
+}

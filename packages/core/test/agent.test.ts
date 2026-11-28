@@ -1,0 +1,218 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { LanguageModelV4StreamPart, LanguageModelV4Usage } from "@ai-sdk/provider";
+import { loadConfig, type SapiensConfig } from "@sapiens/config";
+import { createToolRegistry, readTool } from "@sapiens/tools";
+import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
+import {
+  DOOM_LOOP_THRESHOLD,
+  EventBus,
+  runAgent,
+  buildSystemPrompt,
+  type AgentEvents,
+} from "../src/index";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "sapiens-core-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function config(overrides: Partial<SapiensConfig> = {}): SapiensConfig {
+  const { config: loaded } = loadConfig({
+    cwd: makeTempDir(),
+    env: {},
+    globalPath: false,
+    projectPath: false,
+  });
+  return { ...loaded, ...overrides };
+}
+
+function usage(input = 5, output = 3): LanguageModelV4Usage {
+  return {
+    inputTokens: { total: input, noCache: input, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: output, text: output, reasoning: 0 },
+  };
+}
+
+function stream(parts: LanguageModelV4StreamPart[]) {
+  return { stream: convertArrayToReadableStream(parts) };
+}
+
+function textResponse(text: string) {
+  return stream([
+    { type: "text-start", id: "text-1" },
+    { type: "text-delta", id: "text-1", delta: text },
+    { type: "text-end", id: "text-1" },
+    { type: "finish", usage: usage(), finishReason: { unified: "stop", raw: "stop" } },
+  ]);
+}
+
+function toolCallResponse(toolCallId: string, toolName: string, input: unknown) {
+  return stream([
+    {
+      type: "tool-call",
+      toolCallId,
+      toolName,
+      input: JSON.stringify(input),
+    },
+    { type: "finish", usage: usage(), finishReason: { unified: "tool-calls", raw: "tool_calls" } },
+  ]);
+}
+
+function mockModel(responses: ReturnType<typeof textResponse>[]): MockLanguageModelV4 {
+  return new MockLanguageModelV4({
+    provider: "mock",
+    modelId: "mock-model",
+    doStream: responses,
+  });
+}
+
+const modelInfo = {
+  id: "mock/mock-model",
+  provider: "anthropic" as const,
+  model: "mock-model",
+  contextWindow: 1000,
+  supportsTools: true,
+  supportsVision: false,
+};
+
+describe("runAgent", () => {
+  test("streams text and returns the final answer", async () => {
+    const cwd = makeTempDir();
+    const events = new EventBus<AgentEvents>();
+    const deltas: string[] = [];
+    events.on("text.delta", ({ text }) => deltas.push(text));
+
+    const result = await runAgent({
+      prompt: "Say hello",
+      model: mockModel([textResponse("Hello there")]),
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([readTool]),
+      cwd,
+      events,
+    });
+
+    expect(result.stopReason).toBe("model");
+    expect(result.text).toBe("Hello there");
+    expect(result.steps).toBe(1);
+    expect(deltas.join("")).toBe("Hello there");
+    expect(result.usage.totalTokens).toBe(8);
+  });
+
+  test("executes read tools and feeds results back to the model", async () => {
+    const cwd = makeTempDir();
+    writeFileSync(join(cwd, "notes.txt"), "alpha\n", "utf8");
+
+    const events = new EventBus<AgentEvents>();
+    const toolEvents: string[] = [];
+    events.on("tool.start", ({ name }) => toolEvents.push(`start:${name}`));
+    events.on("tool.end", ({ name, output, isError }) =>
+      toolEvents.push(`end:${name}:${isError}:${output.includes("1| alpha")}`),
+    );
+
+    const result = await runAgent({
+      prompt: "Read notes.txt",
+      model: mockModel([
+        toolCallResponse("call-1", "read", { path: "notes.txt" }),
+        textResponse("The file contains alpha."),
+      ]),
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([readTool]),
+      cwd,
+      events,
+    });
+
+    expect(result.stopReason).toBe("model");
+    expect(result.text).toBe("The file contains alpha.");
+    expect(result.steps).toBe(2);
+    expect(toolEvents).toEqual(["start:read", "end:read:false:true"]);
+  });
+
+  test("stops at the configured step limit", async () => {
+    const cwd = makeTempDir();
+    writeFileSync(join(cwd, "a.txt"), "a\n", "utf8");
+    writeFileSync(join(cwd, "b.txt"), "b\n", "utf8");
+
+    const result = await runAgent({
+      prompt: "Keep reading",
+      model: mockModel([
+        toolCallResponse("call-1", "read", { path: "a.txt" }),
+        toolCallResponse("call-2", "read", { path: "b.txt" }),
+      ]),
+      modelInfo,
+      config: config({ limits: { maxSteps: 2 } }),
+      tools: createToolRegistry([readTool]),
+      cwd,
+    });
+
+    expect(result.stopReason).toBe("step-limit");
+    expect(result.steps).toBe(2);
+  });
+
+  test("stops on repeated tool calls", async () => {
+    const cwd = makeTempDir();
+    writeFileSync(join(cwd, "a.txt"), "a\n", "utf8");
+    const repeated = Array.from({ length: DOOM_LOOP_THRESHOLD }, (_, index) =>
+      toolCallResponse(`call-${index}`, "read", { path: "a.txt" }),
+    );
+
+    const result = await runAgent({
+      prompt: "Loop",
+      model: mockModel(repeated),
+      modelInfo,
+      config: config({ limits: { maxSteps: 10 } }),
+      tools: createToolRegistry([readTool]),
+      cwd,
+    });
+
+    expect(result.stopReason).toBe("doom-loop");
+    expect(result.steps).toBe(DOOM_LOOP_THRESHOLD);
+  });
+
+  test("reports aborts", async () => {
+    const cwd = makeTempDir();
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await runAgent({
+      prompt: "Never runs",
+      model: mockModel([textResponse("unused")]),
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([readTool]),
+      cwd,
+      signal: controller.signal,
+    });
+
+    expect(result.stopReason).toBe("aborted");
+  });
+});
+
+describe("buildSystemPrompt", () => {
+  test("states the read-only milestone and lists the tools", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/work",
+      modelId: "mock/mock-model",
+      tools: [readTool],
+      platform: "test",
+    });
+
+    expect(prompt).toContain("read-only");
+    expect(prompt).toContain("/work");
+    expect(prompt).toContain("- read:");
+    expect(prompt).not.toContain("- bash:");
+  });
+});

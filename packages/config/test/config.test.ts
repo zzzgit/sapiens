@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,6 +7,8 @@ import {
   DEFAULT_PERMISSIONS,
   loadConfig,
   parseConfigText,
+  persistModelChoice,
+  readConfigFile,
   type RawConfig,
 } from "../src/index";
 
@@ -180,5 +182,48 @@ describe("config errors", () => {
         projectPath: false,
       }),
     ).toThrow(/SAPIENS_PERMISSIONS must be valid JSON/);
+  });
+});
+
+describe("persistModelChoice", () => {
+  test("creates a 0600 global config with the chosen model", async () => {
+    const dir = makeTempDir();
+    const globalPath = join(dir, "nested", "config.jsonc");
+    const savedPath = persistModelChoice("openai/gpt-4.1", {
+      env: {},
+      globalPath,
+    });
+
+    expect(savedPath).toBe(globalPath);
+    expect(statSync(globalPath).mode & 0o777).toBe(0o600);
+    expect(readConfigFile(globalPath).model).toBe("openai/gpt-4.1");
+  });
+
+  test("updates an existing JSONC file without dropping comments", () => {
+    const dir = makeTempDir();
+    const globalPath = join(dir, "config.jsonc");
+    writeJsonc(
+      globalPath,
+      `// keep this comment
+{
+  "limits": { "maxSteps": 5 }
+}`,
+    );
+
+    persistModelChoice("anthropic/claude-sonnet-4", { env: {}, globalPath });
+
+    const text = readFileSync(globalPath, "utf8");
+    expect(text).toContain("// keep this comment");
+    expect(readConfigFile(globalPath)).toMatchObject({
+      model: "anthropic/claude-sonnet-4",
+      limits: { maxSteps: 5 },
+    });
+  });
+
+  test("refuses to overwrite invalid config", () => {
+    const dir = makeTempDir();
+    const globalPath = join(dir, "config.jsonc");
+    writeJsonc(globalPath, `{ "limits": }`);
+    expect(() => persistModelChoice("openai/gpt-4.1", { env: {}, globalPath })).toThrow(ConfigError);
   });
 });

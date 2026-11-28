@@ -1,0 +1,84 @@
+import type { AgentResult, EventBus, AgentEvents } from "@sapiens/core";
+
+export interface RenderStreams {
+  stdout: { write(chunk: string): unknown; isTTY?: boolean };
+  stderr: { write(chunk: string): unknown; isTTY?: boolean };
+}
+
+export interface PlainRenderer {
+  finish(result: AgentResult): void;
+}
+
+function summarizeInput(input: unknown): string {
+  const text = JSON.stringify(input);
+  if (text === undefined) {
+    return "";
+  }
+  return text.length > 120 ? `${text.slice(0, 117)}...` : text;
+}
+
+function ensureNewline(stream: RenderStreams["stderr"], atLineStart: boolean): void {
+  if (!atLineStart) {
+    stream.write("\n");
+  }
+}
+
+export function attachPlainRenderer(
+  events: EventBus<AgentEvents>,
+  streams: RenderStreams,
+  options: { debug?: boolean } = {},
+): PlainRenderer {
+  let atLineStart = true;
+  let sawText = false;
+
+  events.on("text.delta", ({ text }) => {
+    streams.stderr.write(text);
+    sawText = true;
+    atLineStart = text.endsWith("\n");
+  });
+
+  events.on("reasoning.delta", ({ text }) => {
+    if (options.debug === true) {
+      ensureNewline(streams.stderr, atLineStart);
+      streams.stderr.write(`[reasoning] ${text.trimEnd()}\n`);
+      atLineStart = true;
+    }
+  });
+
+  events.on("tool.start", ({ name, input }) => {
+    ensureNewline(streams.stderr, atLineStart);
+    streams.stderr.write(`[tool] ${name} ${summarizeInput(input)}\n`);
+    atLineStart = true;
+  });
+
+  events.on("tool.end", ({ name, durationMs, isError }) => {
+    streams.stderr.write(`[tool] ${name} ${isError ? "failed" : "ok"} ${durationMs}ms\n`);
+    atLineStart = true;
+  });
+
+  events.on("error", ({ message }) => {
+    ensureNewline(streams.stderr, atLineStart);
+    streams.stderr.write(`error: ${message}\n`);
+    atLineStart = true;
+  });
+
+  return {
+    finish(result) {
+      ensureNewline(streams.stderr, atLineStart);
+      if (result.stopReason === "step-limit") {
+        streams.stderr.write(
+          `[stopped after ${result.steps} steps at the step limit; rerun to continue]\n`,
+        );
+      } else if (result.stopReason === "doom-loop") {
+        streams.stderr.write("[stopped: repeated tool call detected]\n");
+      } else if (result.stopReason === "aborted") {
+        streams.stderr.write("[aborted]\n");
+      }
+
+      const streamedToTerminal = sawText && streams.stdout.isTTY === true;
+      if (!streamedToTerminal && result.text.length > 0) {
+        streams.stdout.write(result.text.endsWith("\n") ? result.text : `${result.text}\n`);
+      }
+    },
+  };
+}

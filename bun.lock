@@ -15,6 +15,12 @@
       "bin": {
         "sapiens": "./src/index.ts",
       },
+      "dependencies": {
+        "@sapiens/config": "workspace:*",
+        "@sapiens/core": "workspace:*",
+        "@sapiens/providers": "workspace:*",
+        "@sapiens/tools": "workspace:*",
+      },
     },
     "packages/config": {
       "name": "@sapiens/config",
@@ -27,6 +33,15 @@
     "packages/core": {
       "name": "@sapiens/core",
       "version": "0.1.0",
+      "dependencies": {
+        "@sapiens/config": "workspace:*",
+        "@sapiens/providers": "workspace:*",
+        "@sapiens/tools": "workspace:*",
+        "ai": "^7.0.184",
+      },
+      "devDependencies": {
+        "@ai-sdk/provider": "^4.0.39",
+      },
     },
     "packages/providers": {
       "name": "@sapiens/providers",
@@ -43,6 +58,9 @@
     "packages/tools": {
       "name": "@sapiens/tools",
       "version": "0.1.0",
+      "dependencies": {
+        "zod": "^4.6.7",
+      },
     },
     "packages/tui": {
       "name": "@sapiens/tui",
