@@ -29,6 +29,7 @@ function createIo(signal: AbortSignal): CliIO {
   return {
     stdout: process.stdout,
     stderr: process.stderr,
+    stdin: process.stdin,
     env: process.env,
     cwd: process.cwd(),
     signal,

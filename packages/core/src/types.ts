@@ -1,13 +1,17 @@
 import type { SapiensConfig } from "@sapiens/config";
 import type { ModelInfo, NormalizedUsage } from "@sapiens/providers";
 import type { ToolRegistry } from "@sapiens/tools";
-import type { LanguageModel } from "ai";
+import type { AssistantModelMessage, LanguageModel, ModelMessage, ToolModelMessage } from "ai";
 import type { AgentEvents, EventBus } from "./events";
 
 export type AgentStopReason = "model" | "step-limit" | "doom-loop" | "aborted" | "error";
 
+export type AgentMessage = ModelMessage;
+export type AgentResponseMessage = AssistantModelMessage | ToolModelMessage;
+
 export interface AgentRunOptions {
-  prompt: string;
+  prompt?: string;
+  messages?: readonly AgentMessage[];
   model: LanguageModel;
   modelInfo: ModelInfo;
   config: SapiensConfig;
@@ -25,4 +29,5 @@ export interface AgentResult {
   stopReason: AgentStopReason;
   finishReason?: string;
   error?: string;
+  messages?: AgentResponseMessage[];
 }

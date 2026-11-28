@@ -1,5 +1,25 @@
 # Changelog
 
+## M2 — TUI shell
+
+- Added the OpenTUI 0.9.9 + Solid.js front-end in `@sapiens/tui`: an
+  alternate-screen transcript in an internal scrollbox, streaming assistant and
+  reasoning text, collapsible tool cards with capped output, a status bar
+  (model, session, cwd, git branch, tokens, cost), a multiline input editor, and
+  a contextual hint bar.
+- `sapiens` and `sapiens tui` now launch the TUI; non-TTY runs and
+  `sapiens --no-tui` fall back to help, and `sapiens run` stays headless. Input
+  queues while a turn finishes; `Enter` sends, `Shift+Enter` adds a newline,
+  `Ctrl-C` aborts, `Ctrl-D` quits, `Ctrl-O` expands/collapses tool output.
+- Added built-in dark/light palettes with `auto` detection, `NO_COLOR` and
+  `TERM=dumb` handling, and `/help`, `/clear`, and `/quit` commands.
+- Extended the core agent to accept a message history and return replayable
+  response messages; the CLI `InteractiveSession` keeps multi-turn context in
+  memory for the TUI (durable sessions remain M3).
+- Added TUI tests rendered to a virtual terminal buffer plus transcript, theme,
+  formatting, and CLI dispatch tests. The suite is 85 tests total and needs no
+  network.
+
 ## M1 — Read-only agent
 
 - Added the `read`, `glob`, and `grep` tools with zod input schemas, line-capped

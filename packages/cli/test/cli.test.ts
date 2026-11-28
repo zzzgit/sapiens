@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelInfo } from "@sapiens/providers";
+import type { TuiOptions } from "@sapiens/tui";
 import { CliUsageError, parseCliArgs } from "../src/args";
 import { runCli, type CliIO } from "../src/main";
 
@@ -29,7 +30,9 @@ interface MemoryIo {
 function memoryIo(
   options: {
     env?: Record<string, string | undefined>;
+    isTTY?: boolean;
     chooseModel?: (candidates: readonly ModelInfo[]) => Promise<ModelInfo | undefined>;
+    launchTui?: (tui: TuiOptions) => Promise<void>;
   } = {},
 ): MemoryIo {
   const cwd = makeTempDir();
@@ -48,11 +51,15 @@ function memoryIo(
       },
       isTTY: false,
     },
+    stdin: { isTTY: options.isTTY ?? false },
     env: { XDG_CONFIG_HOME: join(cwd, ".config"), ...options.env },
     cwd,
   };
   if (options.chooseModel !== undefined) {
     io.chooseModel = options.chooseModel;
+  }
+  if (options.launchTui !== undefined) {
+    io.launchTui = options.launchTui;
   }
   return { io, stdout: () => stdout, stderr: () => stderr };
 }
@@ -76,13 +83,25 @@ describe("parseCliArgs", () => {
   test("handles help and version", () => {
     expect(parseCliArgs(["--help"]).command).toBe("help");
     expect(parseCliArgs(["-v"]).command).toBe("version");
-    expect(parseCliArgs([]).command).toBe("help");
+    expect(parseCliArgs([]).command).toBe("tui");
+    expect(parseCliArgs(["--no-tui"]).command).toBe("help");
+  });
+
+  test("parses the tui command", () => {
+    const options = parseCliArgs(["tui", "--model", "openai/gpt-4.1", "--cwd", "sub"], "/base");
+    expect(options).toMatchObject({
+      command: "tui",
+      cwd: "/base/sub",
+      model: "openai/gpt-4.1",
+    });
   });
 
   test("rejects missing prompts, unknown commands, and unknown flags", () => {
     expect(() => parseCliArgs(["run"])).toThrow(CliUsageError);
     expect(() => parseCliArgs(["explain"])).toThrow(/Unknown command/);
     expect(() => parseCliArgs(["run", "hi", "--nope"])).toThrow(CliUsageError);
+    expect(() => parseCliArgs(["tui", "hi"])).toThrow(/takes no prompt/);
+    expect(() => parseCliArgs(["tui", "--no-tui"])).toThrow(/--no-tui/);
   });
 });
 
@@ -135,6 +154,36 @@ describe("runCli", () => {
       ),
     ).toBe(1);
     expect(conflict.stderr()).toContain("but --provider openai was requested");
+  });
+
+  test("launches the TUI through an injected launcher", async () => {
+    let launched: TuiOptions | undefined;
+    const testIo = memoryIo({
+      env: { ANTHROPIC_API_KEY: "x" },
+      isTTY: true,
+      launchTui: async (tui) => {
+        launched = tui;
+      },
+    });
+
+    expect(await runCli([], testIo.io)).toBe(0);
+    expect(launched).toBeDefined();
+    expect(launched!.controller.model.id).toBe("anthropic/claude-sonnet-4");
+    expect(launched!.controller.model.provider).toBe("anthropic");
+    expect(launched!.controller.sessionId).toMatch(/^[0-9a-f-]{8}$/);
+    expect(launched!.version).toBe("0.1.0");
+  });
+
+  test("refuses the TUI without a TTY", async () => {
+    const testIo = memoryIo({ env: { ANTHROPIC_API_KEY: "x" } });
+    expect(await runCli(["tui"], testIo.io)).toBe(1);
+    expect(testIo.stderr()).toContain("requires a TTY");
+  });
+
+  test("refuses later-milestone flags for the TUI", async () => {
+    const json = memoryIo({ isTTY: true, launchTui: async () => {} });
+    expect(await runCli(["tui", "--json"], json.io)).toBe(1);
+    expect(json.stderr()).toContain("only available with sapiens run");
   });
 });
 

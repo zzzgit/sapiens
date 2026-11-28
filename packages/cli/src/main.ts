@@ -1,4 +1,9 @@
-import { loadConfig, type ConfigSource, type RawConfig } from "@sapiens/config";
+import {
+  loadConfig,
+  type ConfigSource,
+  type RawConfig,
+  type SapiensConfig,
+} from "@sapiens/config";
 import {
   createLanguageModel,
   loadModelRegistry,
@@ -10,15 +15,19 @@ import {
 } from "@sapiens/providers";
 import { createToolRegistry, READ_ONLY_TOOLS } from "@sapiens/tools";
 import { runAgent, EventBus, type AgentEvents } from "@sapiens/core";
+import type { TuiOptions } from "@sapiens/tui";
 import { CLI_VERSION, CliUsageError, HELP_TEXT, parseCliArgs, type CliOptions } from "./args";
 import { attachPlainRenderer, type RenderStreams } from "./render";
+import { InteractiveSession } from "./session";
 
 export interface CliIO extends RenderStreams {
   env: Record<string, string | undefined>;
   cwd: string;
   signal?: AbortSignal;
+  stdin?: { isTTY?: boolean };
   chooseModel?: (candidates: readonly ModelInfo[]) => Promise<ModelInfo | undefined>;
   onModelChosen?: (modelId: string) => void;
+  launchTui?: (options: TuiOptions) => Promise<void>;
 }
 
 class CliError extends Error {
@@ -66,19 +75,13 @@ function validateProvider(provider: string): ProviderName {
   return provider as ProviderName;
 }
 
-async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
-  if (options.json === true) {
-    throw new CliError("NDJSON output lands in M4. Omit --json for now.");
-  }
-  if (options.session !== undefined || options.continueSession) {
-    throw new CliError("Session resume lands in M3. Omit --session/--continue for now.");
-  }
+interface ResolvedModel {
+  config: SapiensConfig;
+  sources: ConfigSource[];
+  modelInfo: ModelInfo;
+}
 
-  const prompt = options.prompt;
-  if (prompt === undefined) {
-    throw new CliUsageError('A prompt is required: sapiens run "<prompt>".');
-  }
-
+async function resolveModel(options: CliOptions, io: CliIO): Promise<ResolvedModel> {
   const flags: RawConfig = {};
   if (options.model !== undefined) {
     flags.model = options.model;
@@ -119,11 +122,32 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
     io.onModelChosen?.(chosen.id);
   }
 
+  return { config, sources, modelInfo };
+}
+
+function logDebug(io: CliIO, sources: readonly ConfigSource[], modelInfo: ModelInfo): void {
+  io.stderr.write(`[debug] config: ${sources.map(describeSource).join(" -> ")}\n`);
+  io.stderr.write(
+    `[debug] model: ${modelInfo.id} (${modelInfo.provider}, ${modelInfo.contextWindow} tokens)\n`,
+  );
+}
+
+async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
+  if (options.json === true) {
+    throw new CliError("NDJSON output lands in M4. Omit --json for now.");
+  }
+  if (options.session !== undefined || options.continueSession) {
+    throw new CliError("Session resume lands in M3. Omit --session/--continue for now.");
+  }
+
+  const prompt = options.prompt;
+  if (prompt === undefined) {
+    throw new CliUsageError('A prompt is required: sapiens run "<prompt>".');
+  }
+
+  const { config, sources, modelInfo } = await resolveModel(options, io);
   if (options.debug === true) {
-    io.stderr.write(`[debug] config: ${sources.map(describeSource).join(" -> ")}\n`);
-    io.stderr.write(
-      `[debug] model: ${modelInfo.id} (${modelInfo.provider}, ${modelInfo.contextWindow} tokens)\n`,
-    );
+    logDebug(io, sources, modelInfo);
   }
 
   const model = createLanguageModel(modelInfo, { config, env: io.env });
@@ -152,6 +176,40 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
   return result.stopReason === "model" ? 0 : 1;
 }
 
+async function defaultLaunchTui(options: TuiOptions): Promise<void> {
+  const { runTui } = await import("@sapiens/tui");
+  await runTui(options);
+}
+
+async function executeTui(options: CliOptions, io: CliIO): Promise<number> {
+  if (options.json === true) {
+    throw new CliError("--json is only available with sapiens run.");
+  }
+  if (options.session !== undefined || options.continueSession) {
+    throw new CliError("Session resume lands in M3. Omit --session/--continue for now.");
+  }
+  if (io.stdin?.isTTY !== true && io.launchTui === undefined) {
+    throw new CliError(
+      'The interactive TUI requires a TTY. Use sapiens run "<prompt>" for headless mode.',
+    );
+  }
+
+  const { config, sources, modelInfo } = await resolveModel(options, io);
+  if (options.debug === true) {
+    logDebug(io, sources, modelInfo);
+  }
+
+  const session = new InteractiveSession({
+    config,
+    modelInfo,
+    cwd: options.cwd,
+    env: io.env,
+  });
+  const launch = io.launchTui ?? defaultLaunchTui;
+  await launch({ controller: session, version: CLI_VERSION, env: io.env });
+  return 0;
+}
+
 export async function runCli(argv: readonly string[], io: CliIO): Promise<number> {
   let options: CliOptions;
   try {
@@ -171,6 +229,9 @@ export async function runCli(argv: readonly string[], io: CliIO): Promise<number
   }
 
   try {
+    if (options.command === "tui") {
+      return await executeTui(options, io);
+    }
     return await executeRun(options, io);
   } catch (error) {
     io.stderr.write(`sapiens: ${errorMessage(error)}\n`);

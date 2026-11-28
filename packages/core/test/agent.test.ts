@@ -182,6 +182,35 @@ describe("runAgent", () => {
     expect(result.steps).toBe(DOOM_LOOP_THRESHOLD);
   });
 
+  test("accepts a message history and returns replayable response messages", async () => {
+    const cwd = makeTempDir();
+    const result = await runAgent({
+      messages: [{ role: "user", content: "Say hello" }],
+      model: mockModel([textResponse("Hello there")]),
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([readTool]),
+      cwd,
+    });
+
+    expect(result.text).toBe("Hello there");
+    expect(result.messages?.some((message) => message.role === "assistant")).toBe(true);
+  });
+
+  test("requires exactly one of prompt or messages", async () => {
+    const base = {
+      model: mockModel([]),
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([readTool]),
+      cwd: makeTempDir(),
+    };
+    await expect(runAgent({ ...base, prompt: "hi", messages: [] })).rejects.toThrow(
+      /exactly one/,
+    );
+    await expect(runAgent(base)).rejects.toThrow(/exactly one/);
+  });
+
   test("reports aborts", async () => {
     const cwd = makeTempDir();
     const controller = new AbortController();

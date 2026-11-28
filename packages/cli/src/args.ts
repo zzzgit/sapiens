@@ -6,11 +6,13 @@ export const CLI_VERSION = "0.1.0";
 export const HELP_TEXT = `sapiens — a terminal coding agent
 
 Usage:
-  sapiens run "<prompt>" [options]
+  sapiens                     Launch the interactive TUI (requires a TTY)
+  sapiens tui                 Launch the interactive TUI
+  sapiens run "<prompt>"      Run one prompt headlessly
   sapiens --help
   sapiens --version
 
-Read-only agent options:
+Options:
   --model <id>        Model id from the registry (for example anthropic/claude-sonnet-4)
   --provider <name>   anthropic | openai | google | openai-compatible
   --cwd <dir>         Working directory for config discovery and tools
@@ -19,7 +21,7 @@ Read-only agent options:
   -v, --version       Print the version
 
 Not in this milestone yet:
-  --json (M4), --session/--continue (M3), interactive TUI (M2)
+  --json (M4), --session/--continue (M3)
 `;
 
 export class CliUsageError extends Error {
@@ -30,7 +32,7 @@ export class CliUsageError extends Error {
 }
 
 export interface CliOptions {
-  command: "run" | "help" | "version";
+  command: "run" | "tui" | "help" | "version";
   prompt?: string;
   model?: string;
   provider?: string;
@@ -94,19 +96,47 @@ export function parseCliArgs(argv: readonly string[], baseCwd: string = process.
   }
 
   const positionals = parsed.positionals;
+  const common: CliOptions = {
+    command: "tui",
+    cwd: resolve(baseCwd, values.cwd ?? "."),
+    debug: values.debug === true,
+    yes: values.yes === true,
+    noTui: values["no-tui"] === true,
+    json: values.json === true,
+    continueSession: values.continue === true,
+  };
+  if (values.model !== undefined) {
+    common.model = values.model;
+  }
+  if (values.provider !== undefined) {
+    common.provider = values.provider;
+  }
+  if (values.session !== undefined) {
+    common.session = values.session;
+  }
+
   if (positionals.length === 0) {
-    return {
-      command: "help",
-      cwd: resolve(baseCwd),
-      debug: false,
-      yes: false,
-      noTui: false,
-      json: false,
-      continueSession: false,
-    };
+    if (values["no-tui"] === true) {
+      return {
+        ...common,
+        command: "help",
+        cwd: resolve(baseCwd, values.cwd ?? "."),
+        noTui: false,
+      };
+    }
+    return common;
   }
 
   const command = positionals[0];
+  if (command === "tui") {
+    if (positionals.length > 1) {
+      throw new CliUsageError('The tui command takes no prompt. Use "sapiens run <prompt>".');
+    }
+    if (values["no-tui"] === true) {
+      throw new CliUsageError("--no-tui cannot be combined with the tui command.");
+    }
+    return common;
+  }
   if (command !== "run") {
     throw new CliUsageError(`Unknown command "${command}". Use "sapiens run <prompt>".`);
   }
@@ -116,24 +146,10 @@ export function parseCliArgs(argv: readonly string[], baseCwd: string = process.
     throw new CliUsageError("A prompt is required: sapiens run \"<prompt>\".");
   }
 
-  const options: CliOptions = {
+  return {
+    ...common,
     command: "run",
     prompt,
-    cwd: resolve(baseCwd, values.cwd ?? "."),
-    debug: values.debug === true,
-    yes: values.yes === true,
     noTui: values["no-tui"] === true,
-    json: values.json === true,
-    continueSession: values.continue === true,
   };
-  if (values.model !== undefined) {
-    options.model = values.model;
-  }
-  if (values.provider !== undefined) {
-    options.provider = values.provider;
-  }
-  if (values.session !== undefined) {
-    options.session = values.session;
-  }
-  return options;
 }

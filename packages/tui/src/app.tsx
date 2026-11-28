@@ -1,0 +1,383 @@
+import type { JSX } from "solid-js";
+import { For, createMemo, createSignal } from "solid-js";
+import type { KeyBinding, TextareaRenderable } from "@opentui/core";
+import { useKeyboard } from "@opentui/solid";
+import { EventBus, type AgentEvents } from "@sapiens/core";
+import {
+  ZERO_USAGE,
+  addUsage,
+  displayPath,
+  formatCost,
+  formatDuration,
+  formatTokens,
+  truncateOutput,
+} from "./format";
+import type { Theme } from "./theme";
+import {
+  appendError,
+  appendNotice,
+  appendUser,
+  applyTranscriptEvent,
+  emptyTranscript,
+  finalizeAssistant,
+  toggleAllTools,
+  type TranscriptEntry,
+  type TranscriptState,
+} from "./transcript";
+import type { TuiController, TuiUsage } from "./types";
+
+const KEY_BINDINGS: KeyBinding[] = [
+  { name: "return", action: "submit" },
+  { name: "kpenter", action: "submit" },
+  { name: "return", shift: true, action: "newline" },
+  { name: "kpenter", shift: true, action: "newline" },
+];
+
+const HELP =
+  "Commands: /help · /clear · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool.";
+
+function welcome(version: string): TranscriptState {
+  return appendNotice(
+    emptyTranscript(),
+    `Sapiens ${version} · read-only agent · type a prompt, or /help for keys`,
+  );
+}
+
+export interface AppProps {
+  controller: TuiController;
+  theme: Theme;
+  version: string;
+  onQuit: () => void;
+}
+
+export function App(props: AppProps): JSX.Element {
+  const [state, setState] = createSignal<TranscriptState>(welcome(props.version));
+  const [busy, setBusy] = createSignal(false);
+  const [status, setStatus] = createSignal("ready");
+  const [usage, setUsage] = createSignal<TuiUsage>({ ...ZERO_USAGE });
+  const [inputLines, setInputLines] = createSignal(1);
+
+  let textarea: TextareaRenderable | undefined;
+  let abortController: AbortController | undefined;
+  let queued: string | undefined;
+  let quitWhenIdle = false;
+
+  const cost = createMemo(() => formatCost(usage(), props.controller.model.pricing));
+  const cwd = createMemo(() => displayPath(props.controller.cwd));
+  const update = (event: Parameters<typeof applyTranscriptEvent>[1]): void => {
+    setState((current) => applyTranscriptEvent(current, event));
+  };
+
+  function requestQuit(): void {
+    if (busy()) {
+      quitWhenIdle = true;
+      abortController?.abort();
+      setStatus("finishing…");
+      return;
+    }
+    props.onQuit();
+  }
+
+  function toggleTools(): void {
+    setState((current) => toggleAllTools(current));
+  }
+
+  useKeyboard((key) => {
+    if (key.eventType === "release") {
+      return;
+    }
+    if (key.ctrl && key.name === "c") {
+      key.preventDefault();
+      if (busy()) {
+        abortController?.abort();
+        setStatus("aborting…");
+      } else {
+        setStatus("press Ctrl-D to quit");
+      }
+      return;
+    }
+    if (key.ctrl && key.name === "d") {
+      key.preventDefault();
+      requestQuit();
+      return;
+    }
+    if (key.ctrl && key.name === "o") {
+      key.preventDefault();
+      toggleTools();
+      return;
+    }
+    if (key.name === "escape" && busy()) {
+      key.preventDefault();
+      abortController?.abort();
+      setStatus("aborting…");
+    }
+  });
+
+  async function send(text: string): Promise<void> {
+    setStatus("working…");
+    setBusy(true);
+    setState((current) => appendUser(current, text));
+
+    const controller = new AbortController();
+    abortController = controller;
+    const events = new EventBus<AgentEvents>();
+
+    events.on("text.delta", (event) => update({ type: "text.delta", ...event }));
+    events.on("reasoning.delta", (event) => update({ type: "reasoning.delta", ...event }));
+    events.on("tool.start", (event) => update({ type: "tool.start", ...event }));
+    events.on("tool.end", (event) => update({ type: "tool.end", ...event }));
+    events.on("error", (event) => update({ type: "error", ...event }));
+    events.on("step.start", (event) => update({ type: "step.start", ...event }));
+    events.on("step.finish", (event) => update({ type: "step.finish", ...event }));
+
+    try {
+      const result = await props.controller.turn({
+        prompt: text,
+        events,
+        signal: controller.signal,
+      });
+      setUsage((current) => addUsage(current, result.usage));
+      setState((current) => finalizeAssistant(current, result.text));
+
+      if (result.stopReason === "aborted") {
+        setState((current) => appendNotice(current, "[aborted]"));
+      } else if (result.stopReason === "step-limit") {
+        setState((current) =>
+          appendNotice(current, "[stopped at the step limit — send a follow-up to continue]"),
+        );
+      } else if (result.stopReason === "doom-loop") {
+        setState((current) => appendNotice(current, "[stopped: repeated tool call detected]"));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setState((current) => appendError(current, message));
+    } finally {
+      abortController = undefined;
+      setBusy(false);
+      setStatus("ready");
+    }
+
+    if (quitWhenIdle) {
+      quitWhenIdle = false;
+      props.onQuit();
+      return;
+    }
+
+    const next = queued;
+    queued = undefined;
+    textarea?.focus();
+    if (next !== undefined) {
+      void send(next);
+    }
+  }
+
+  function handleSubmit(): void {
+    const text = textarea?.plainText.trim() ?? "";
+    if (text.length === 0) {
+      return;
+    }
+    textarea?.setText("");
+    setInputLines(1);
+
+    if (text === "/quit" || text === "/exit") {
+      requestQuit();
+      return;
+    }
+    if (text === "/help") {
+      setState((current) => appendNotice(current, HELP));
+      return;
+    }
+    if (text === "/clear") {
+      setState(welcome(props.version));
+      return;
+    }
+    if (text.startsWith("/")) {
+      setState((current) =>
+        appendNotice(current, `Unknown command ${text}. Try /help, /clear, or /quit.`),
+      );
+      return;
+    }
+    if (busy()) {
+      queued = text;
+      setStatus("queued — sends when this turn finishes");
+      return;
+    }
+    void send(text);
+  }
+
+  return (
+    <box flexDirection="column" width="100%" height="100%" backgroundColor={props.theme.bg}>
+      <scrollbox
+        flexGrow={1}
+        width="100%"
+        stickyScroll
+        stickyStart="bottom"
+        paddingX={1}
+        paddingTop={1}
+      >
+        <For each={state().entries}>
+          {(entry) => <EntryView entry={entry} theme={props.theme} />}
+        </For>
+        {busy() ? <text fg={props.theme.muted}>working…</text> : null}
+      </scrollbox>
+
+      <box
+        flexDirection="row"
+        width="100%"
+        flexShrink={0}
+        paddingX={1}
+        justifyContent="space-between"
+      >
+        <text fg={props.theme.muted}>
+          {status()} · {props.controller.model.id} · {props.controller.sessionId} · {cwd()}
+          {props.controller.branch !== undefined ? ` (${props.controller.branch})` : ""}
+        </text>
+        <text fg={props.theme.muted}>
+          {formatTokens(usage().totalTokens)} tok{cost() !== undefined ? ` · ${cost()}` : ""}
+        </text>
+      </box>
+
+      <box flexDirection="row" width="100%" flexShrink={0} paddingX={1}>
+        <text fg={props.theme.accent}>{"> "}</text>
+        <textarea
+          ref={(element) => {
+            textarea = element;
+          }}
+          flexGrow={1}
+          height={inputLines()}
+          initialValue=""
+          placeholder="Ask sapiens to inspect the workspace…"
+          focused
+          onSubmit={() => handleSubmit()}
+          onContentChange={() => {
+            const text = textarea?.plainText ?? "";
+            setInputLines(Math.min(6, Math.max(1, text.split("\n").length)));
+          }}
+          keyBindings={KEY_BINDINGS}
+        />
+      </box>
+
+      <text fg={props.theme.muted} flexShrink={0} paddingX={1}>
+        Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand
+      </text>
+    </box>
+  );
+}
+
+interface EntryViewProps {
+  entry: TranscriptEntry;
+  theme: Theme;
+}
+
+function toolStatus(entry: Extract<TranscriptEntry, { kind: "tool" }>): {
+  icon: string;
+  label: string;
+} {
+  if (entry.status === "running") {
+    return { icon: "◆", label: "running" };
+  }
+  const duration = entry.durationMs !== undefined ? ` ${formatDuration(entry.durationMs)}` : "";
+  if (entry.status === "error") {
+    return { icon: "✗", label: `failed${duration}` };
+  }
+  return { icon: "✓", label: `ok${duration}` };
+}
+
+function expandedOutput(output: string | undefined): string {
+  if (output === undefined || output.length === 0) {
+    return "(no output)";
+  }
+  const result = truncateOutput(output, { maxLines: 2000, maxChars: 50_000 });
+  return result.truncated ? `${result.text}\n… ${result.hiddenLines} more lines (truncated)` : result.text;
+}
+
+function collapsedOutput(entry: Extract<TranscriptEntry, { kind: "tool" }>): string {
+  if (entry.status === "running") {
+    return "";
+  }
+  if (entry.output === undefined || entry.output.length === 0) {
+    return "(no output)";
+  }
+  const result = truncateOutput(entry.output, { maxLines: 4, maxChars: 400 });
+  if (!result.truncated) {
+    return result.text;
+  }
+  return `${result.text}\n… Ctrl-O expands and collapses tool output`;
+}
+
+function EntryView(props: EntryViewProps): JSX.Element {
+  const entry = props.entry;
+  const theme = props.theme;
+
+  switch (entry.kind) {
+    case "user":
+      return (
+        <box flexDirection="column" marginBottom={1}>
+          <text fg={theme.accent}>you</text>
+          <text fg={theme.fg} wrapMode="word">
+            {entry.text}
+          </text>
+        </box>
+      );
+    case "assistant":
+      return (
+        <box flexDirection="column" marginBottom={1}>
+          <text fg={theme.accent}>sapiens</text>
+          <text fg={theme.fg} wrapMode="word">
+            {entry.text}
+          </text>
+        </box>
+      );
+    case "reasoning":
+      return (
+        <box flexDirection="column" marginBottom={1}>
+          <text fg={theme.muted}>thinking</text>
+          <text fg={theme.muted} wrapMode="word">
+            {entry.text}
+          </text>
+        </box>
+      );
+    case "tool": {
+      const status = toolStatus(entry);
+      const color =
+        entry.status === "error" ? theme.error : entry.status === "ok" ? theme.success : theme.warn;
+      return (
+        <box flexDirection="column" marginBottom={1}>
+          <box flexDirection="row">
+            <text fg={color}>{status.icon} </text>
+            <text fg={theme.fg}>{entry.name}</text>
+            {entry.summary.length > 0 ? (
+              <text fg={theme.muted}> {entry.summary}</text>
+            ) : null}
+            <text fg={theme.muted}> · {status.label}</text>
+          </box>
+          {entry.expanded ? (
+            <text fg={theme.muted} wrapMode="word">
+              {expandedOutput(entry.output)}
+            </text>
+          ) : entry.status !== "running" ? (
+            <text fg={theme.muted} wrapMode="word">
+              {collapsedOutput(entry)}
+            </text>
+          ) : null}
+        </box>
+      );
+    }
+    case "error":
+      return (
+        <box flexDirection="column" marginBottom={1}>
+          <text fg={theme.error} wrapMode="word">
+            error: {entry.message}
+          </text>
+        </box>
+      );
+    case "notice":
+      return (
+        <box marginBottom={1}>
+          <text fg={theme.muted} wrapMode="word">
+            {entry.message}
+          </text>
+        </box>
+      );
+  }
+}

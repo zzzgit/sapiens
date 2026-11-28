@@ -3,6 +3,8 @@
     "target": "ES2022",
     "module": "preserve",
     "moduleResolution": "bundler",
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
     "lib": ["ES2023"],
     "types": ["bun"],
     "strict": true,

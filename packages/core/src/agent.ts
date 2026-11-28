@@ -10,7 +10,12 @@ import {
 } from "ai";
 import { EventBus, type AgentEvents } from "./events";
 import { buildSystemPrompt } from "./prompt";
-import type { AgentResult, AgentRunOptions, AgentStopReason } from "./types";
+import type {
+  AgentResponseMessage,
+  AgentResult,
+  AgentRunOptions,
+  AgentStopReason,
+} from "./types";
 
 export const DOOM_LOOP_THRESHOLD = 3;
 
@@ -130,6 +135,10 @@ function finish(
 }
 
 export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
+  if ((options.prompt === undefined) === (options.messages === undefined)) {
+    throw new Error("runAgent requires exactly one of `prompt` or `messages`.");
+  }
+
   const events = options.events ?? new EventBus<AgentEvents>();
   const tools = buildSdkTools(options.tools, options.cwd, options.signal, events);
   const maxSteps = options.config.limits.maxSteps;
@@ -146,6 +155,11 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
     return doomLoop;
   };
 
+  const input =
+    options.prompt !== undefined
+      ? { prompt: options.prompt }
+      : { messages: [...(options.messages ?? [])] };
+
   try {
     const result = streamText({
       model: options.model,
@@ -154,7 +168,7 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
         modelId: options.modelInfo.id,
         tools: [...options.tools.values()] as readonly ToolDefinition[],
       }),
-      prompt: options.prompt,
+      ...input,
       tools,
       stopWhen: [stepCountIs(maxSteps), doomLoopStop],
       abortSignal: options.signal,
@@ -248,12 +262,20 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
       // Leave the finish reason unset when the stream ended abnormally.
     }
 
+    let responseMessages: AgentResponseMessage[] | undefined;
+    try {
+      responseMessages = await result.responseMessages;
+    } catch {
+      // Aborted or failed streams may not have a complete response to replay.
+    }
+
     return finish(events, {
       text: finalText,
       steps: stepCount,
       usage,
       stopReason,
       ...(finishReason !== undefined ? { finishReason } : {}),
+      ...(responseMessages !== undefined ? { messages: responseMessages } : {}),
     });
   } catch (error) {
     const wasAborted = options.signal?.aborted === true;

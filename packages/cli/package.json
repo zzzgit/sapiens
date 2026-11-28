@@ -13,6 +13,7 @@
     "@sapiens/config": "workspace:*",
     "@sapiens/core": "workspace:*",
     "@sapiens/providers": "workspace:*",
-    "@sapiens/tools": "workspace:*"
+    "@sapiens/tools": "workspace:*",
+    "@sapiens/tui": "workspace:*"
   }
 }
