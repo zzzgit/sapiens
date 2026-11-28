@@ -13,7 +13,7 @@ import {
   type ModelRegistry,
   type ProviderName,
 } from "@sapiens/providers";
-import { ALL_TOOLS, createToolRegistry } from "@sapiens/tools";
+import { createToolRegistry, selectTools } from "@sapiens/tools";
 import {
   EventBus,
   FileSessionStore,
@@ -26,6 +26,7 @@ import {
 } from "@sapiens/core";
 import type { TuiOptions } from "@sapiens/tui";
 import { CLI_VERSION, CliUsageError, HELP_TEXT, parseCliArgs, type CliOptions } from "./args";
+import { attachJsonRenderer } from "./json";
 import { attachPlainRenderer, type RenderStreams } from "./render";
 import { InteractiveSession } from "./session";
 
@@ -168,10 +169,6 @@ function logDebug(io: CliIO, sources: readonly ConfigSource[], modelInfo: ModelI
 }
 
 async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
-  if (options.json === true) {
-    throw new CliError("NDJSON output lands in M4. Omit --json for now.");
-  }
-
   const prompt = options.prompt;
   if (prompt === undefined) {
     throw new CliUsageError('A prompt is required: sapiens run "<prompt>".');
@@ -183,7 +180,7 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
   }
 
   const model = createLanguageModel(modelInfo, { config, env: io.env });
-  const tools = createToolRegistry(ALL_TOOLS);
+  const tools = createToolRegistry(selectTools(config.tools));
   const session = openSession(options, io, modelInfo);
   const history = loadHistory(io, session.id);
   const permissions = new PermissionEngine({
@@ -193,7 +190,15 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
     onAudit: (audit) => session.appendAudit(audit),
   });
   const events = new EventBus<AgentEvents>();
-  const renderer = attachPlainRenderer(events, io, { debug: options.debug });
+  const jsonRenderer =
+    options.json === true ? attachJsonRenderer(events, io.stdout) : undefined;
+  const renderer =
+    jsonRenderer === undefined
+      ? attachPlainRenderer(events, io, {
+          debug: options.debug,
+          ...(modelInfo.pricing !== undefined ? { pricing: modelInfo.pricing } : {}),
+        })
+      : undefined;
 
   const user: AgentMessage = { role: "user", content: prompt };
   session.appendMessage(user);
@@ -210,7 +215,9 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
     permissions,
   });
 
-  if (result.messages !== undefined && result.messages.length > 0) {
+  if (result.context !== undefined) {
+    session.appendContext(result.context);
+  } else if (result.messages !== undefined && result.messages.length > 0) {
     session.appendMessages(result.messages);
   } else if (result.text.length > 0) {
     session.appendMessage({ role: "assistant", content: result.text });
@@ -221,7 +228,8 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
     usage: result.usage,
   });
 
-  renderer.finish(result);
+  renderer?.finish(result);
+  jsonRenderer?.close();
   if (options.debug === true) {
     io.stderr.write(`[debug] session: ${session.id} (${session.filePath})\n`);
     io.stderr.write(

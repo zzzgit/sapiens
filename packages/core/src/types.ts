@@ -33,4 +33,5 @@ export interface AgentResult {
   finishReason?: string;
   error?: string;
   messages?: AgentResponseMessage[];
+  context?: AgentMessage[];
 }

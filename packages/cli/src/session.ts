@@ -8,7 +8,7 @@ import {
   type AgentResponseMessage,
 } from "@sapiens/core";
 import { createLanguageModel, type ModelInfo } from "@sapiens/providers";
-import { ALL_TOOLS, createToolRegistry } from "@sapiens/tools";
+import { createToolRegistry, selectTools } from "@sapiens/tools";
 import type { TuiController, TuiModelSummary, TuiTurnRequest, TuiTurnResult } from "@sapiens/tui";
 
 export interface InteractiveSessionOptions {
@@ -51,7 +51,7 @@ export class InteractiveSession implements TuiController {
   private readonly config: SapiensConfig;
   private readonly modelInfo: ModelInfo;
   private readonly languageModel: ReturnType<typeof createLanguageModel>;
-  private readonly tools = createToolRegistry(ALL_TOOLS);
+  private readonly tools: ReturnType<typeof createToolRegistry>;
   private readonly store: FileSessionStore;
   private readonly permissions: PermissionEngine;
   private messages: AgentMessage[];
@@ -61,6 +61,7 @@ export class InteractiveSession implements TuiController {
     this.modelInfo = options.modelInfo;
     this.model = modelSummary(options.modelInfo);
     this.cwd = options.cwd;
+    this.tools = createToolRegistry(selectTools(options.config.tools));
     this.store = new FileSessionStore({
       ...(options.sessionId !== undefined ? { id: options.sessionId } : {}),
       env: options.env,
@@ -103,13 +104,18 @@ export class InteractiveSession implements TuiController {
       ...(request.approve !== undefined ? { approve: request.approve } : {}),
     });
 
-    const response: AgentResponseMessage[] | undefined = result.messages;
-    if (response !== undefined && response.length > 0) {
-      this.messages.push(user, ...response);
-      this.store.appendMessages(response);
-    } else if (result.stopReason === "model" && result.text.length > 0) {
-      this.messages.push(user, { role: "assistant", content: result.text });
-      this.store.appendMessage({ role: "assistant", content: result.text });
+    if (result.context !== undefined) {
+      this.messages = [...result.context];
+      this.store.appendContext(result.context);
+    } else {
+      const response: AgentResponseMessage[] | undefined = result.messages;
+      if (response !== undefined && response.length > 0) {
+        this.messages.push(user, ...response);
+        this.store.appendMessages(response);
+      } else if (result.stopReason === "model" && result.text.length > 0) {
+        this.messages.push(user, { role: "assistant", content: result.text });
+        this.store.appendMessage({ role: "assistant", content: result.text });
+      }
     }
     this.store.appendTurn({
       stopReason: result.stopReason,

@@ -1,4 +1,26 @@
 export { DOOM_LOOP_THRESHOLD, runAgent } from "./agent";
+export {
+  COMPACTION_SYSTEM_PROMPT,
+  COMPACTION_THRESHOLD_RATIO,
+  KEEP_RECENT_RATIO,
+  PRUNE_TOOL_OUTPUT_CHARS,
+  SUMMARY_MAX_INPUT_CHARS,
+  SUMMARY_MESSAGE_PREFIX,
+  compactMessages,
+  estimateMessageTokens,
+  estimateMessagesTokens,
+  estimateTextTokens,
+  messageText,
+  planCompaction,
+  pruneToolOutputs,
+  renderConversationForSummary,
+  shouldCompact,
+  type CompactMessagesOptions,
+  type CompactMessagesResult,
+  type CompactionPlan,
+  type PruneOutcome,
+} from "./compaction";
+export { formatCost, formatTokens, formatUsageMeter, usageCost } from "./cost";
 export { EventBus, type AgentEvents, type EventListener } from "./events";
 export {
   PermissionEngine,

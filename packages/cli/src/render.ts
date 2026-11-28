@@ -1,4 +1,10 @@
-import type { AgentResult, EventBus, AgentEvents } from "@sapiens/core";
+import type { ModelPricing } from "@sapiens/providers";
+import {
+  formatUsageMeter,
+  type AgentResult,
+  type EventBus,
+  type AgentEvents,
+} from "@sapiens/core";
 
 export interface RenderStreams {
   stdout: { write(chunk: string): unknown; isTTY?: boolean };
@@ -26,7 +32,7 @@ function ensureNewline(stream: RenderStreams["stderr"], atLineStart: boolean): v
 export function attachPlainRenderer(
   events: EventBus<AgentEvents>,
   streams: RenderStreams,
-  options: { debug?: boolean } = {},
+  options: { debug?: boolean; pricing?: ModelPricing } = {},
 ): PlainRenderer {
   let atLineStart = true;
   let sawText = false;
@@ -62,9 +68,27 @@ export function attachPlainRenderer(
     atLineStart = true;
   });
 
+  events.on("compaction", (event) => {
+    ensureNewline(streams.stderr, atLineStart);
+    if (event.error !== undefined) {
+      streams.stderr.write(`[context] compaction failed: ${event.error}\n`);
+    } else if (event.compacted) {
+      streams.stderr.write(
+        `[context] compacted ${event.summarizedMessages} earlier messages (${event.beforeTokens} → ${event.afterTokens} tokens)\n`,
+      );
+    } else if (event.prunedToolResults > 0) {
+      streams.stderr.write(`[context] pruned ${event.prunedToolResults} large tool outputs\n`);
+    }
+    atLineStart = true;
+  });
+
   return {
     finish(result) {
       ensureNewline(streams.stderr, atLineStart);
+      if (result.usage.totalTokens > 0) {
+        streams.stderr.write(`[usage] ${formatUsageMeter(result.usage, options.pricing)}\n`);
+        atLineStart = true;
+      }
       if (result.stopReason === "step-limit") {
         streams.stderr.write(
           `[stopped after ${result.steps} steps at the step limit; rerun to continue]\n`,

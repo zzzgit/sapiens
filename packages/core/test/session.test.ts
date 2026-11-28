@@ -76,6 +76,31 @@ describe("FileSessionStore", () => {
     ]);
   });
 
+  test("replaces replayed messages with the latest compacted context", () => {
+    const options = location(makeTempDir());
+    const store = new FileSessionStore({
+      ...options,
+      id: "compacted",
+      cwd: "/work",
+      model: "m",
+      provider: "mock",
+    });
+
+    store.appendMessage({ role: "user", content: "old question" });
+    store.appendMessage({ role: "assistant", content: "old answer" });
+    store.appendContext([
+      { role: "user", content: "[Context summary of earlier conversation]\n\nold summary" },
+      { role: "user", content: "recent question" },
+    ]);
+    store.appendMessage({ role: "assistant", content: "recent answer" });
+
+    expect(readSessionMessages("compacted", options)).toEqual([
+      { role: "user", content: "[Context summary of earlier conversation]\n\nold summary" },
+      { role: "user", content: "recent question" },
+      { role: "assistant", content: "recent answer" },
+    ]);
+  });
+
   test("lists sessions newest first and finds the latest", () => {
     const dir = makeTempDir();
     const options = location(dir);

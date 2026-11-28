@@ -19,13 +19,12 @@ Options:
   --yes               Auto-approve permission prompts; deny rules still apply
   --session <id>      Resume a saved session by id
   --continue          Resume the most recent session
+  --json              Emit NDJSON agent events to stdout (run only)
   --debug             Print config sources, model info, session id, and usage to stderr
   -h, --help          Show this help
   -v, --version       Print the version
 
 The interactive TUI asks before approvals. Headless runs without --yes fail closed.
-Not in this milestone yet:
-  --json (M4)
 `;
 
 export class CliUsageError extends Error {

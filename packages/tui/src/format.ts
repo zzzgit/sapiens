@@ -1,5 +1,8 @@
 import { homedir } from "node:os";
-import type { TuiPricing, TuiUsage } from "./types";
+import { formatCost, usageCost } from "@sapiens/core";
+import type { TuiUsage } from "./types";
+
+export { formatCost, usageCost };
 
 export const ZERO_USAGE: TuiUsage = {
   inputTokens: 0,
@@ -34,32 +37,6 @@ export function formatTokens(tokens: number): string {
     return `${trimFixed((tokens / 1000).toFixed(1))}k`;
   }
   return `${trimFixed((tokens / 1_000_000).toFixed(1))}M`;
-}
-
-export function usageCost(usage: TuiUsage, pricing: TuiPricing | undefined): number | undefined {
-  if (pricing === undefined) {
-    return undefined;
-  }
-  const cached = Math.min(usage.cachedInputTokens, usage.inputTokens);
-  const uncached = Math.max(0, usage.inputTokens - cached);
-  const cachedPrice = pricing.cachedInputPer1M ?? pricing.inputPer1M;
-  return (
-    (uncached * pricing.inputPer1M +
-      cached * cachedPrice +
-      usage.outputTokens * pricing.outputPer1M) /
-    1_000_000
-  );
-}
-
-export function formatCost(usage: TuiUsage, pricing: TuiPricing | undefined): string | undefined {
-  const cost = usageCost(usage, pricing);
-  if (cost === undefined || cost <= 0) {
-    return undefined;
-  }
-  if (cost < 0.0001) {
-    return "<$0.0001";
-  }
-  return `$${cost.toFixed(4)}`;
 }
 
 export function displayPath(cwd: string, home: string = homedir()): string {
@@ -112,11 +89,91 @@ export function summarizeToolInput(input: unknown, max = 100): string {
   }
 }
 
+function asRecord(input: unknown): Record<string, unknown> {
+  return typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
+}
+
+function firstString(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.length > 0) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+export interface ToolPresentation {
+  title: string;
+  detail?: string;
+}
+
+/** Human-readable title for a tool card, mirroring OpenCode's per-tool titles. */
+export function toolPresentation(name: string, input: unknown, max = 100): ToolPresentation {
+  const record = asRecord(input);
+  const path = firstString(record, ["path", "filePath", "file"]);
+  switch (name) {
+    case "bash": {
+      const command = firstString(record, ["command"]);
+      const description = firstString(record, ["description"]);
+      const title = description ?? command ?? "Shell";
+      return command === undefined ? { title } : { title, detail: `$ ${command}` };
+    }
+    case "write":
+      return { title: path === undefined ? "Write file" : `Wrote ${path}` };
+    case "edit":
+      return { title: path === undefined ? "Edit file" : `Edit ${path}` };
+    case "read":
+      return { title: path === undefined ? "Read file" : `Read ${path}` };
+    case "glob": {
+      const pattern = firstString(record, ["pattern"]);
+      if (pattern === undefined) {
+        return { title: "Glob" };
+      }
+      const location = firstString(record, ["path"]);
+      return {
+        title: location === undefined ? `Glob "${pattern}"` : `Glob "${pattern}" in ${location}`,
+      };
+    }
+    case "grep": {
+      const pattern = firstString(record, ["pattern"]);
+      if (pattern === undefined) {
+        return { title: "Grep" };
+      }
+      const location = firstString(record, ["glob", "path"]);
+      return {
+        title: location === undefined ? `Grep "${pattern}"` : `Grep "${pattern}" in ${location}`,
+      };
+    }
+    case "webfetch": {
+      const url = firstString(record, ["url"]);
+      return { title: url === undefined ? "WebFetch" : `WebFetch ${url}` };
+    }
+    case "todo":
+      return { title: "Update todo list" };
+    default: {
+      const summary = summarizeToolInput(input, max);
+      return { title: summary.length === 0 ? name : `${name} ${summary}` };
+    }
+  }
+}
+
 export function formatDuration(ms: number): string {
   if (ms < 1000) {
     return `${Math.max(0, Math.round(ms))}ms`;
   }
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function formatTimestamp(input: number, now: number = Date.now()): string {
+  const date = new Date(input);
+  const current = new Date(now);
+  const time = date.toLocaleTimeString(undefined, { timeStyle: "short" });
+  const isToday =
+    date.getFullYear() === current.getFullYear() &&
+    date.getMonth() === current.getMonth() &&
+    date.getDate() === current.getDate();
+  return isToday ? time : `${time} · ${date.toLocaleDateString()}`;
 }
 
 export interface TruncateLimits {

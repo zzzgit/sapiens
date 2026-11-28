@@ -5,8 +5,10 @@ import {
   displayPath,
   formatCost,
   formatDuration,
+  formatTimestamp,
   formatTokens,
   summarizeToolInput,
+  toolPresentation,
   truncateOutput,
   usageCost,
 } from "../src/format";
@@ -90,6 +92,34 @@ describe("summarizeToolInput", () => {
   });
 });
 
+describe("toolPresentation", () => {
+  test("uses the bash description as the title and keeps the command as detail", () => {
+    expect(
+      toolPresentation("bash", { command: "find . -name '*.md'", description: "Count markdown files" }),
+    ).toEqual({ title: "Count markdown files", detail: "$ find . -name '*.md'" });
+  });
+
+  test("falls back to the command when a bash description is missing", () => {
+    expect(toolPresentation("bash", { command: "ls" })).toEqual({
+      title: "ls",
+      detail: "$ ls",
+    });
+  });
+
+  test("derives titles for file and search tools", () => {
+    expect(toolPresentation("write", { path: "a.md" })).toEqual({ title: "Wrote a.md" });
+    expect(toolPresentation("read", { path: "a.ts" })).toEqual({ title: "Read a.ts" });
+    expect(toolPresentation("glob", { pattern: "*.ts", path: "src" })).toEqual({
+      title: 'Glob "*.ts" in src',
+    });
+    expect(toolPresentation("grep", { pattern: "TODO" })).toEqual({ title: 'Grep "TODO"' });
+  });
+
+  test("falls back to the tool name and summary", () => {
+    expect(toolPresentation("custom", { alpha: 1 })).toEqual({ title: 'custom {"alpha":1}' });
+  });
+});
+
 describe("truncateOutput", () => {
   test("caps lines and reports what is hidden", () => {
     const result = truncateOutput("a\nb\nc\nd\ne", { maxLines: 3 });
@@ -110,5 +140,15 @@ describe("formatDuration", () => {
   test("uses milliseconds below a second", () => {
     expect(formatDuration(120)).toBe("120ms");
     expect(formatDuration(1500)).toBe("1.5s");
+  });
+});
+
+describe("formatTimestamp", () => {
+  test("shows only time for today and a date for earlier days", () => {
+    const now = new Date(2026, 0, 2, 12, 0).getTime();
+    const today = new Date(2026, 0, 2, 8, 35).getTime();
+    const earlier = new Date(2026, 0, 1, 8, 35).getTime();
+    expect(formatTimestamp(today, now)).not.toContain(" · ");
+    expect(formatTimestamp(earlier, now)).toContain(" · ");
   });
 });

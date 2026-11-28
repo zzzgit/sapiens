@@ -41,6 +41,7 @@ export type TranscriptEvent =
       isError: boolean;
     }
   | { type: "error"; message: string; fatal: boolean }
+  | { type: "notice"; message: string }
   | { type: "step.start"; step: number }
   | { type: "step.finish"; step: number; finishReason: string };
 
@@ -193,6 +194,8 @@ export function applyTranscriptEvent(
     }
     case "error":
       return appendError(state, event.message);
+    case "notice":
+      return appendNotice(state, event.message);
     default:
       return state;
   }

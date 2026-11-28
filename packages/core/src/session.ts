@@ -24,6 +24,7 @@ export interface SessionHeader extends SessionMetadata {
 export type SessionRecord =
   | SessionHeader
   | { type: "message"; at: string; message: AgentMessage }
+  | { type: "context"; at: string; messages: AgentMessage[] }
   | { type: "permission"; at: string; audit: PermissionAudit }
   | {
       type: "turn";
@@ -132,9 +133,15 @@ export function readSessionMessages(
   id: string,
   options: SessionLocationOptions = {},
 ): AgentMessage[] {
-  return readSessionRecords(id, options)
-    .filter((record): record is Extract<SessionRecord, { type: "message" }> => record.type === "message")
-    .map((record) => record.message);
+  let messages: AgentMessage[] = [];
+  for (const record of readSessionRecords(id, options)) {
+    if (record.type === "message") {
+      messages.push(record.message);
+    } else if (record.type === "context") {
+      messages = [...record.messages];
+    }
+  }
+  return messages;
 }
 
 export class FileSessionStore {
@@ -188,6 +195,10 @@ export class FileSessionStore {
     for (const message of messages) {
       this.appendMessage(message);
     }
+  }
+
+  appendContext(messages: readonly AgentMessage[]): void {
+    this.append({ type: "context", at: new Date().toISOString(), messages: [...messages] });
   }
 
   appendAudit(audit: PermissionAudit): void {

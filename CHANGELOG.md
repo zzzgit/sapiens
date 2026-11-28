@@ -1,5 +1,32 @@
 # Changelog
 
+## M4 — Context
+
+- Added the `todo` and `webfetch` tools. `todo` replaces the session task list
+  each call and renders status counts. `webfetch` fetches http(s) URLs as
+  markdown or text, follows a capped number of redirects, blocks loopback,
+  private, link-local, and reserved addresses (including DNS results), rejects
+  embedded credentials, caps time and size, and labels responses as untrusted
+  data.
+- Added context compaction in the core agent. When the estimated context reaches
+  ~85% of the model window, older turns are summarized by the model into a
+  synthetic message while recent turns and tool call/result pairs stay intact.
+  The summary prompt preserves file paths, decisions, commands and tests, and
+  open tasks. Oversized tool outputs are pruned behind references.
+- Sessions record the compacted context as a `context` record so resumed
+  sessions replay the compacted history instead of recompacting every turn.
+- `sapiens run --json` now emits NDJSON events mirroring the EventBus
+  (`step.*`, `tool.*`, `text.delta`, `permission.*`, `compaction`, `usage`,
+  `error`, `turn.finish`) on stdout.
+- Added a token/cost meter on completion in the headless renderer and after each
+  TUI turn, alongside the existing status-bar meter. Cost uses model pricing and
+  cached-input rates.
+- `config.tools` toggles now filter the registry, and the system prompt explains
+  when to use `todo` and how to treat fetched web content.
+- Added tests for the new tools, HTML conversion and SSRF guards, context
+  estimation/pruning/compaction, session context replay, and NDJSON rendering.
+  The suite is 136 tests total and still needs no network.
+
 ## M3 — Act tools, permissions, and sessions
 
 - Added the `edit`, `write`, and `bash` tools. `edit` replaces an exact string

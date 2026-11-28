@@ -9,6 +9,7 @@ import {
   type StopCondition,
   type ToolSet,
 } from "ai";
+import { compactMessages } from "./compaction";
 import { EventBus, type AgentEvents } from "./events";
 import {
   PermissionEngine,
@@ -17,6 +18,7 @@ import {
 } from "./permissions";
 import { buildSystemPrompt } from "./prompt";
 import type {
+  AgentMessage,
   AgentResponseMessage,
   AgentResult,
   AgentRunOptions,
@@ -255,16 +257,56 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
   let usage = EMPTY_USAGE;
   let aborted = options.signal?.aborted === true;
   let doomLoop = false;
+  let contextChanged = false;
 
   const doomLoopStop: StopCondition<ToolSet> = ({ steps }) => {
     doomLoop = detectDoomLoop(steps);
     return doomLoop;
   };
 
+  let workingMessages: AgentMessage[] | undefined =
+    options.messages !== undefined ? [...options.messages] : undefined;
+  if (workingMessages !== undefined && options.signal?.aborted !== true) {
+    const compacted = await compactMessages({
+      messages: workingMessages,
+      model: options.model,
+      modelInfo: options.modelInfo,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
+    workingMessages = compacted.messages;
+    contextChanged = compacted.changed;
+    if (compacted.changed || compacted.error !== undefined) {
+      events.emit("compaction", {
+        compacted: compacted.compacted,
+        summarizedMessages: compacted.summarizedMessages,
+        prunedToolResults: compacted.prunedToolResults,
+        beforeTokens: compacted.beforeTokens,
+        afterTokens: compacted.afterTokens,
+        ...(compacted.error !== undefined ? { error: compacted.error } : {}),
+      });
+    }
+  }
+
   const input =
     options.prompt !== undefined
       ? { prompt: options.prompt }
-      : { messages: [...(options.messages ?? [])] };
+      : { messages: workingMessages ?? [] };
+
+  function buildContext(
+    response: readonly AgentResponseMessage[] | undefined,
+    fallbackText: string,
+  ): AgentMessage[] | undefined {
+    if (!contextChanged || workingMessages === undefined) {
+      return undefined;
+    }
+    if (response !== undefined && response.length > 0) {
+      return [...workingMessages, ...response];
+    }
+    if (fallbackText.length > 0) {
+      return [...workingMessages, { role: "assistant", content: fallbackText }];
+    }
+    return [...workingMessages];
+  }
 
   try {
     const result = streamText({
@@ -375,6 +417,7 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
       // Aborted or failed streams may not have a complete response to replay.
     }
 
+    const context = buildContext(responseMessages, finalText);
     return finish(events, {
       text: finalText,
       steps: stepCount,
@@ -382,16 +425,19 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
       stopReason,
       ...(finishReason !== undefined ? { finishReason } : {}),
       ...(responseMessages !== undefined ? { messages: responseMessages } : {}),
+      ...(context !== undefined ? { context } : {}),
     });
   } catch (error) {
     const wasAborted = options.signal?.aborted === true;
     const message = fatalErrorMessage(error);
     events.emit("error", { message, fatal: !wasAborted });
+    const context = buildContext(undefined, allText);
     const result: AgentResult = {
       text: allText,
       steps: stepCount,
       usage,
       stopReason: wasAborted ? "aborted" : "error",
+      ...(context !== undefined ? { context } : {}),
     };
     if (!wasAborted) {
       result.error = message;

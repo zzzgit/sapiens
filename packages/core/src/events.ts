@@ -24,6 +24,14 @@ export interface AgentEvents {
     durationMs: number;
     isError: boolean;
   };
+  compaction: {
+    compacted: boolean;
+    summarizedMessages: number;
+    prunedToolResults: number;
+    beforeTokens: number;
+    afterTokens: number;
+    error?: string;
+  };
   usage: NormalizedUsage;
   error: { message: string; fatal: boolean };
   "turn.finish": { stopReason: AgentStopReason; steps: number; usage: NormalizedUsage };

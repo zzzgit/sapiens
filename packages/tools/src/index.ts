@@ -24,11 +24,34 @@ export {
 } from "./paths";
 export { readInputSchema, readTool, READ_MAX_LINES, type ReadInput } from "./read";
 export {
+  formatTodoList,
+  todoInputSchema,
+  todoTool,
+  TODO_STATUSES,
+  type TodoInput,
+} from "./todo";
+export {
   createToolRegistry,
   type ToolContext,
   type ToolDefinition,
   type ToolRegistry,
 } from "./types";
+export {
+  fetchWebContent,
+  htmlToMarkdown,
+  htmlToPlainText,
+  isBlockedAddress,
+  isBlockedHostname,
+  parseWebUrl,
+  webfetchInputSchema,
+  webfetchTool,
+  WEBFETCH_MAX_BYTES,
+  WEBFETCH_MAX_CHARS,
+  WEBFETCH_MAX_REDIRECTS,
+  WEBFETCH_TIMEOUT_MS,
+  type WebfetchDependencies,
+  type WebfetchInput,
+} from "./webfetch";
 export { writeInputSchema, writeTool, type WriteInput } from "./write";
 
 import { bashTool } from "./bash";
@@ -36,9 +59,20 @@ import { editTool } from "./edit";
 import { globTool } from "./glob";
 import { grepTool } from "./grep";
 import { readTool } from "./read";
+import { todoTool } from "./todo";
 import type { ToolDefinition } from "./types";
+import { webfetchTool } from "./webfetch";
 import { writeTool } from "./write";
 
 export const READ_ONLY_TOOLS: readonly ToolDefinition[] = [readTool, globTool, grepTool];
 export const ACT_TOOLS: readonly ToolDefinition[] = [editTool, writeTool, bashTool];
-export const ALL_TOOLS: readonly ToolDefinition[] = [...READ_ONLY_TOOLS, ...ACT_TOOLS];
+export const CONTEXT_TOOLS: readonly ToolDefinition[] = [webfetchTool, todoTool];
+export const ALL_TOOLS: readonly ToolDefinition[] = [
+  ...READ_ONLY_TOOLS,
+  ...ACT_TOOLS,
+  ...CONTEXT_TOOLS,
+];
+
+export function selectTools(toggles: Record<string, boolean> = {}): readonly ToolDefinition[] {
+  return ALL_TOOLS.filter((tool) => toggles[tool.name] !== false);
+}

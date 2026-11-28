@@ -3,7 +3,22 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bashTool, editTool, globTool, grepTool, readTool, writeTool } from "../src/index";
+import {
+  bashTool,
+  editTool,
+  fetchWebContent,
+  globTool,
+  grepTool,
+  htmlToMarkdown,
+  htmlToPlainText,
+  isBlockedAddress,
+  isBlockedHostname,
+  parseWebUrl,
+  readTool,
+  todoTool,
+  webfetchTool,
+  writeTool,
+} from "../src/index";
 
 const tempDirs: string[] = [];
 
@@ -157,6 +172,162 @@ describe("bash tool", () => {
     await expect(
       bashTool.execute({ command: "sleep 5", timeoutMs: 50 }, { cwd }),
     ).rejects.toThrow(/timed out/);
+  });
+});
+
+describe("todo tool", () => {
+  test("renders the complete task list with status counts", async () => {
+    const output = await todoTool.execute(
+      {
+        todos: [
+          { content: "Inspect the parser", status: "completed" },
+          { content: "Add compaction", status: "in_progress" },
+          { content: "Run tests", status: "pending" },
+        ],
+      },
+      { cwd: makeTempDir() },
+    );
+
+    expect(output).toContain("[x] Inspect the parser");
+    expect(output).toContain("[~] Add compaction");
+    expect(output).toContain("[ ] Run tests");
+    expect(output).toContain("1 pending · 1 in progress · 1 completed");
+  });
+
+  test("handles empty lists and rejects malformed tasks", async () => {
+    expect(await todoTool.execute({ todos: [] }, { cwd: makeTempDir() })).toBe("No tasks.");
+    await expect(
+      todoTool.execute({ todos: [{ content: "", status: "pending" }] }, { cwd: makeTempDir() }),
+    ).rejects.toThrow();
+  });
+});
+
+describe("webfetch tool", () => {
+  test("blocks loopback, private, link-local, and reserved addresses", () => {
+    for (const address of [
+      "127.0.0.1",
+      "10.1.2.3",
+      "172.16.0.1",
+      "192.168.1.1",
+      "169.254.169.254",
+      "100.64.0.1",
+      "0.0.0.0",
+      "::1",
+      "0:0:0:0:0:0:0:1",
+      "fe80::1",
+      "fd00::1",
+      "::ffff:127.0.0.1",
+    ]) {
+      expect(isBlockedAddress(address)).toBe(true);
+    }
+    expect(isBlockedAddress("93.184.216.34")).toBe(false);
+    expect(isBlockedAddress("2606:4700:4700::1111")).toBe(false);
+  });
+
+  test("blocks local hostnames and rejects unsafe URLs", () => {
+    expect(isBlockedHostname("localhost")).toBe(true);
+    expect(isBlockedHostname("api.localhost")).toBe(true);
+    expect(isBlockedHostname("printer.local")).toBe(true);
+    expect(isBlockedHostname("example.com")).toBe(false);
+
+    expect(parseWebUrl("https://example.com/a").toString()).toBe("https://example.com/a");
+    expect(() => parseWebUrl("file:///etc/passwd")).toThrow(/scheme/);
+    expect(() => parseWebUrl("https://user:pass@example.com")).toThrow(/credentials/);
+    expect(() => parseWebUrl("not a url")).toThrow(/Invalid URL/);
+  });
+
+  test("converts HTML to markdown and plain text", () => {
+    const html =
+      "<h1>Title</h1><p>Hello <strong>world</strong> and <a href=\"https://example.com\">link</a>.</p><script>alert(1)</script><ul><li>one</li><li>two</li></ul>";
+
+    const markdown = htmlToMarkdown(html);
+    expect(markdown).toContain("# Title");
+    expect(markdown).toContain("**world**");
+    expect(markdown).toContain("[link](https://example.com)");
+    expect(markdown).toContain("- one");
+    expect(markdown).not.toContain("alert(1)");
+
+    const text = htmlToPlainText(html);
+    expect(text).toContain("Title");
+    expect(text).toContain("Hello world");
+    expect(text).not.toContain("<h1>");
+    expect(text).not.toContain("alert(1)");
+  });
+
+  test("refuses local hosts before making a network request", async () => {
+    const output = await webfetchTool.execute({ url: "http://127.0.0.1:8080/" }, { cwd: makeTempDir() }).catch(
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    expect(output).toContain("private or reserved");
+  });
+
+  test("fetches HTML through the injected transport and labels it untrusted", async () => {
+    const requests: string[] = [];
+    const output = await fetchWebContent("https://example.com/page", {
+      dependencies: {
+        fetch: (async (input: string | URL | Request) => {
+          requests.push(String(input));
+          return new Response("<h1>Docs</h1><p>Hello <b>web</b>.</p>", {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }) as typeof fetch,
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      },
+    });
+
+    expect(requests).toEqual(["https://example.com/page"]);
+    expect(output).toContain('<webfetch url="https://example.com/page">');
+    expect(output).toContain("untrusted data");
+    expect(output).toContain("# Docs");
+    expect(output).toContain("**web**");
+  });
+
+  test("caps large responses and reports truncation", async () => {
+    const output = await fetchWebContent("https://example.com/big", {
+      dependencies: {
+        fetch: (async () =>
+          new Response("x".repeat(2_100_000), {
+            headers: { "content-type": "text/plain" },
+          })) as unknown as typeof fetch,
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      },
+    });
+
+    expect(output).toContain("The response was truncated.");
+    expect(output.length).toBeLessThan(2_100_000);
+  });
+
+  test("re-checks redirects and blocks private targets", async () => {
+    const output = await fetchWebContent("https://example.com/redirect", {
+      dependencies: {
+        fetch: (async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: "http://127.0.0.1/admin" },
+          })) as unknown as typeof fetch,
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      },
+    }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+
+    expect(output).toContain("private or reserved");
+  });
+
+  test("blocks hostnames that resolve to private addresses", async () => {
+    const output = await fetchWebContent("https://intranet.example/", {
+      dependencies: {
+        fetch: (async () => new Response("should not run")) as unknown as typeof fetch,
+        lookup: async () => [{ address: "10.0.0.5", family: 4 }],
+      },
+    }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+
+    expect(output).toContain("resolves to private or reserved");
+  });
+
+  test("refuses localhost hostnames before resolving", async () => {
+    const output = await webfetchTool
+      .execute({ url: "http://localhost:8080/" }, { cwd: makeTempDir() })
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    expect(output).toContain("local or private host");
   });
 });
 

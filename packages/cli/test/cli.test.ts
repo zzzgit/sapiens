@@ -2,9 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EventBus, type AgentEvents } from "@sapiens/core";
 import type { ModelInfo } from "@sapiens/providers";
 import type { TuiOptions } from "@sapiens/tui";
 import { CliUsageError, parseCliArgs } from "../src/args";
+import { attachJsonRenderer } from "../src/json";
 import { runCli, type CliIO } from "../src/main";
 
 const tempDirs: string[] = [];
@@ -104,6 +106,11 @@ describe("parseCliArgs", () => {
     expect(continued).toMatchObject({ command: "tui", continueSession: true });
   });
 
+  test("parses the json flag", () => {
+    expect(parseCliArgs(["run", "hi", "--json"]).json).toBe(true);
+    expect(parseCliArgs(["tui", "--json"]).json).toBe(true);
+  });
+
   test("parses the tui command", () => {
     const options = parseCliArgs(["tui", "--model", "openai/gpt-4.1", "--cwd", "sub"], "/base");
     expect(options).toMatchObject({
@@ -148,10 +155,11 @@ describe("runCli", () => {
     expect(testIo.stderr()).toContain("anthropic/claude-sonnet-4");
   });
 
-  test("rejects flags that land in later milestones", async () => {
-    const json = memoryIo({ env: { ANTHROPIC_API_KEY: "x" } });
+  test("accepts --json and still reports provider errors on stderr", async () => {
+    const json = memoryIo();
     expect(await runCli(["run", "hello", "--json"], json.io)).toBe(1);
-    expect(json.stderr()).toContain("M4");
+    expect(json.stderr()).toContain("No provider is configured");
+    expect(json.stderr()).not.toContain("M4");
   });
 
   test("rejects unknown providers and model/provider conflicts", async () => {
@@ -211,6 +219,58 @@ describe("runCli", () => {
     const json = memoryIo({ isTTY: true, launchTui: async () => {} });
     expect(await runCli(["tui", "--json"], json.io)).toBe(1);
     expect(json.stderr()).toContain("only available with sapiens run");
+  });
+});
+
+describe("JSON renderer", () => {
+  test("mirrors EventBus events as NDJSON lines", () => {
+    const events = new EventBus<AgentEvents>();
+    let output = "";
+    const renderer = attachJsonRenderer(events, {
+      write(chunk: string) {
+        output += chunk;
+      },
+    });
+
+    events.emit("step.start", { step: 1 });
+    events.emit("tool.start", { id: "call-1", name: "read", input: { path: "a.ts" } });
+    events.emit("tool.end", {
+      id: "call-1",
+      name: "read",
+      output: "contents",
+      durationMs: 4,
+      isError: false,
+    });
+    events.emit("usage", {
+      inputTokens: 10,
+      outputTokens: 2,
+      totalTokens: 12,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+    });
+    events.emit("turn.finish", {
+      stopReason: "model",
+      steps: 1,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 2,
+        totalTokens: 12,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+      },
+    });
+    renderer.close();
+
+    const lines = output.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.map((line) => line.type)).toEqual([
+      "step.start",
+      "tool.start",
+      "tool.end",
+      "usage",
+      "turn.finish",
+    ]);
+    expect(lines[1]).toMatchObject({ name: "read", input: { path: "a.ts" } });
+    expect(lines[4]).toMatchObject({ stopReason: "model", usage: { totalTokens: 12 } });
   });
 });
 

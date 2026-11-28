@@ -204,6 +204,26 @@ export function App(props: AppProps): JSX.Element {
     events.on("error", (event) => update({ type: "error", ...event }));
     events.on("step.start", (event) => update({ type: "step.start", ...event }));
     events.on("step.finish", (event) => update({ type: "step.finish", ...event }));
+    events.on("compaction", (event) => {
+      if (event.error !== undefined) {
+        update({ type: "notice", message: `[context] compaction failed: ${event.error}` });
+        return;
+      }
+      const parts: string[] = [];
+      if (event.compacted) {
+        parts.push(
+          `compacted ${event.summarizedMessages} earlier messages (${formatTokens(
+            event.beforeTokens,
+          )} → ${formatTokens(event.afterTokens)} tokens)`,
+        );
+      }
+      if (event.prunedToolResults > 0) {
+        parts.push(`pruned ${event.prunedToolResults} large tool outputs`);
+      }
+      if (parts.length > 0) {
+        update({ type: "notice", message: `[context] ${parts.join("; ")}` });
+      }
+    });
 
     try {
       const result = await props.controller.turn({
@@ -214,6 +234,18 @@ export function App(props: AppProps): JSX.Element {
       });
       setUsage((current) => addUsage(current, result.usage));
       setState((current) => finalizeAssistant(current, result.text));
+
+      if (result.usage.totalTokens > 0) {
+        const turnCost = formatCost(result.usage, props.controller.model.pricing);
+        setState((current) =>
+          appendNotice(
+            current,
+            `[turn] ${formatTokens(result.usage.totalTokens)} tokens${
+              turnCost !== undefined ? ` · ${turnCost}` : ""
+            }`,
+          ),
+        );
+      }
 
       if (result.stopReason === "aborted") {
         setState((current) => appendNotice(current, "[aborted]"));
