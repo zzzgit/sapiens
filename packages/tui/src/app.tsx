@@ -1,7 +1,19 @@
-import type { JSX } from "solid-js";
-import { For, createMemo, createSignal } from "solid-js";
-import type { KeyBinding, TextareaRenderable } from "@opentui/core";
-import { useKeyboard } from "@opentui/solid";
+import type { Accessor, JSX } from "solid-js";
+import {
+  ErrorBoundary,
+  Index,
+  Match,
+  Switch,
+  createMemo,
+  createSignal,
+} from "solid-js";
+import {
+  SyntaxStyle,
+  type KeyBinding,
+  type TextareaRenderable,
+  type TreeSitterClient,
+} from "@opentui/core";
+import { useKeyboard, useRenderer } from "@opentui/solid";
 import { EventBus, type AgentEvents } from "@sapiens/core";
 import {
   ZERO_USAGE,
@@ -12,10 +24,11 @@ import {
   formatTokens,
   truncateOutput,
 } from "./format";
-import type { Theme } from "./theme";
+import { buildSyntaxStyles, type Theme } from "./theme";
 import {
   appendError,
   appendNotice,
+  appendTurnFooter,
   appendUser,
   applyTranscriptEvent,
   emptyTranscript,
@@ -26,6 +39,7 @@ import {
 } from "./transcript";
 import type {
   TuiController,
+  TuiModelSummary,
   TuiPermissionChoice,
   TuiPermissionRequest,
   TuiUsage,
@@ -48,6 +62,11 @@ function welcome(version: string): TranscriptState {
   );
 }
 
+function modelName(model: TuiModelSummary): string {
+  const prefix = `${model.provider}/`;
+  return model.id.startsWith(prefix) ? model.id.slice(prefix.length) : model.id;
+}
+
 interface PendingApproval {
   request: TuiPermissionRequest;
   resolve: (choice: TuiPermissionChoice) => void;
@@ -58,6 +77,7 @@ export interface AppProps {
   theme: Theme;
   version: string;
   onQuit: () => void;
+  treeSitterClient?: TreeSitterClient;
 }
 
 export function App(props: AppProps): JSX.Element {
@@ -67,6 +87,11 @@ export function App(props: AppProps): JSX.Element {
   const [usage, setUsage] = createSignal<TuiUsage>({ ...ZERO_USAGE });
   const [inputLines, setInputLines] = createSignal(1);
   const [pendingApproval, setPendingApproval] = createSignal<PendingApproval>();
+  const renderer = useRenderer();
+  const syntaxStyle = SyntaxStyle.fromStyles(
+    buildSyntaxStyles(props.theme),
+    renderer.nativeScene,
+  );
 
   let textarea: TextareaRenderable | undefined;
   let abortController: AbortController | undefined;
@@ -196,6 +221,7 @@ export function App(props: AppProps): JSX.Element {
     const controller = new AbortController();
     abortController = controller;
     const events = new EventBus<AgentEvents>();
+    const startedAt = performance.now();
 
     events.on("text.delta", (event) => update({ type: "text.delta", ...event }));
     events.on("reasoning.delta", (event) => update({ type: "reasoning.delta", ...event }));
@@ -233,23 +259,20 @@ export function App(props: AppProps): JSX.Element {
         approve: requestApproval,
       });
       setUsage((current) => addUsage(current, result.usage));
-      setState((current) => finalizeAssistant(current, result.text));
+      const durationMs = performance.now() - startedAt;
+      const turnCost =
+        result.usage.totalTokens > 0
+          ? formatCost(result.usage, props.controller.model.pricing)
+          : undefined;
+      setState((current) =>
+        appendTurnFooter(finalizeAssistant(current, result.text), durationMs, {
+          ...(result.usage.totalTokens > 0 ? { tokens: result.usage.totalTokens } : {}),
+          ...(turnCost !== undefined ? { cost: turnCost } : {}),
+          ...(result.stopReason === "aborted" ? { interrupted: true } : {}),
+        }),
+      );
 
-      if (result.usage.totalTokens > 0) {
-        const turnCost = formatCost(result.usage, props.controller.model.pricing);
-        setState((current) =>
-          appendNotice(
-            current,
-            `[turn] ${formatTokens(result.usage.totalTokens)} tokens${
-              turnCost !== undefined ? ` · ${turnCost}` : ""
-            }`,
-          ),
-        );
-      }
-
-      if (result.stopReason === "aborted") {
-        setState((current) => appendNotice(current, "[aborted]"));
-      } else if (result.stopReason === "step-limit") {
+      if (result.stopReason === "step-limit") {
         setState((current) =>
           appendNotice(current, "[stopped at the step limit — send a follow-up to continue]"),
         );
@@ -324,9 +347,18 @@ export function App(props: AppProps): JSX.Element {
         paddingX={1}
         paddingTop={1}
       >
-        <For each={state().entries}>
-          {(entry) => <EntryView entry={entry} theme={props.theme} />}
-        </For>
+        <Index each={state().entries}>
+          {(entry) => (
+            <EntryView
+              entry={entry()}
+              theme={props.theme}
+              model={props.controller.model}
+              syntaxStyle={syntaxStyle}
+              treeSitterClient={props.treeSitterClient}
+              streaming={busy() && state().currentAssistant === entry().id}
+            />
+          )}
+        </Index>
         {busy() ? <text fg={props.theme.muted}>working…</text> : null}
       </scrollbox>
 
@@ -400,6 +432,67 @@ export function App(props: AppProps): JSX.Element {
 interface EntryViewProps {
   entry: TranscriptEntry;
   theme: Theme;
+  model: TuiModelSummary;
+  syntaxStyle: SyntaxStyle;
+  treeSitterClient?: TreeSitterClient;
+  streaming: boolean;
+}
+
+type UserEntry = Extract<TranscriptEntry, { kind: "user" }>;
+type AssistantEntry = Extract<TranscriptEntry, { kind: "assistant" }>;
+type ReasoningEntry = Extract<TranscriptEntry, { kind: "reasoning" }>;
+type ToolEntry = Extract<TranscriptEntry, { kind: "tool" }>;
+type ErrorEntry = Extract<TranscriptEntry, { kind: "error" }>;
+type NoticeEntry = Extract<TranscriptEntry, { kind: "notice" }>;
+type FooterEntry = Extract<TranscriptEntry, { kind: "footer" }>;
+
+interface AssistantMarkdownProps {
+  text: string;
+  streaming: boolean;
+  theme: Theme;
+  syntaxStyle: SyntaxStyle;
+  treeSitterClient?: TreeSitterClient;
+}
+
+function AssistantMarkdown(props: AssistantMarkdownProps): JSX.Element {
+  return (
+    <box flexDirection="column" marginBottom={1} width="100%">
+      <text fg={props.theme.accent}>sapiens</text>
+      <ErrorBoundary
+        fallback={() => (
+          <text fg={props.theme.fg} wrapMode="word">
+            {props.text}
+          </text>
+        )}
+      >
+        <markdown
+          content={props.text}
+          syntaxStyle={props.syntaxStyle}
+          streaming={props.streaming}
+          conceal
+          width="100%"
+          {...(props.theme.fg !== undefined ? { fg: props.theme.fg } : {})}
+          {...(props.treeSitterClient !== undefined
+            ? { treeSitterClient: props.treeSitterClient }
+            : {})}
+        />
+      </ErrorBoundary>
+    </box>
+  );
+}
+
+function footerLabel(
+  entry: Extract<TranscriptEntry, { kind: "footer" }>,
+  model: TuiModelSummary,
+): string {
+  const head = `▣ ${modelName(model)}`;
+  if (entry.interrupted === true) {
+    return `${head} · interrupted`;
+  }
+  const tokens =
+    entry.tokens !== undefined ? ` · ${formatTokens(entry.tokens ?? 0)} tokens` : "";
+  const cost = entry.cost !== undefined ? ` · ${entry.cost}` : "";
+  return `${head} · ${formatDuration(entry.durationMs)}${tokens}${cost}`;
 }
 
 function toolStatus(entry: Extract<TranscriptEntry, { kind: "tool" }>): {
@@ -439,78 +532,98 @@ function collapsedOutput(entry: Extract<TranscriptEntry, { kind: "tool" }>): str
 }
 
 function EntryView(props: EntryViewProps): JSX.Element {
-  const entry = props.entry;
   const theme = props.theme;
 
-  switch (entry.kind) {
-    case "user":
-      return (
-        <box flexDirection="column" marginBottom={1}>
-          <text fg={theme.accent}>you</text>
-          <text fg={theme.fg} wrapMode="word">
-            {entry.text}
-          </text>
-        </box>
-      );
-    case "assistant":
-      return (
-        <box flexDirection="column" marginBottom={1}>
-          <text fg={theme.accent}>sapiens</text>
-          <text fg={theme.fg} wrapMode="word">
-            {entry.text}
-          </text>
-        </box>
-      );
-    case "reasoning":
-      return (
-        <box flexDirection="column" marginBottom={1}>
-          <text fg={theme.muted}>thinking</text>
-          <text fg={theme.muted} wrapMode="word">
-            {entry.text}
-          </text>
-        </box>
-      );
-    case "tool": {
-      const status = toolStatus(entry);
-      const color =
-        entry.status === "error" ? theme.error : entry.status === "ok" ? theme.success : theme.warn;
-      return (
-        <box flexDirection="column" marginBottom={1}>
-          <box flexDirection="row">
-            <text fg={color}>{status.icon} </text>
-            <text fg={theme.fg}>{entry.name}</text>
-            {entry.summary.length > 0 ? (
-              <text fg={theme.muted}> {entry.summary}</text>
-            ) : null}
-            <text fg={theme.muted}> · {status.label}</text>
+  return (
+    <Switch>
+      <Match when={props.entry.kind === "user" ? props.entry : undefined}>
+        {(entry: Accessor<UserEntry>) => (
+          <box flexDirection="column" marginBottom={1}>
+            <text fg={theme.accent}>you</text>
+            <text fg={theme.fg} wrapMode="word">
+              {entry().text}
+            </text>
           </box>
-          {entry.expanded ? (
+        )}
+      </Match>
+      <Match when={props.entry.kind === "assistant" ? props.entry : undefined}>
+        {(entry: Accessor<AssistantEntry>) => (
+          <AssistantMarkdown
+            text={entry().text}
+            streaming={props.streaming}
+            theme={theme}
+            syntaxStyle={props.syntaxStyle}
+            treeSitterClient={props.treeSitterClient}
+          />
+        )}
+      </Match>
+      <Match when={props.entry.kind === "reasoning" ? props.entry : undefined}>
+        {(entry: Accessor<ReasoningEntry>) => (
+          <box flexDirection="column" marginBottom={1}>
+            <text fg={theme.muted}>thinking</text>
             <text fg={theme.muted} wrapMode="word">
-              {expandedOutput(entry.output)}
+              {entry().text}
             </text>
-          ) : entry.status !== "running" ? (
+          </box>
+        )}
+      </Match>
+      <Match when={props.entry.kind === "tool" ? props.entry : undefined}>
+        {(entry: Accessor<ToolEntry>) => {
+          const status = createMemo(() => toolStatus(entry()));
+          const color = (): string | undefined =>
+            entry().status === "error"
+              ? theme.error
+              : entry().status === "ok"
+                ? theme.success
+                : theme.warn;
+          return (
+            <box flexDirection="column" marginBottom={1}>
+              <box flexDirection="row">
+                <text fg={color()}>{status().icon} </text>
+                <text fg={theme.fg}>{entry().name}</text>
+                {entry().summary.length > 0 ? (
+                  <text fg={theme.muted}> {entry().summary}</text>
+                ) : null}
+                <text fg={theme.muted}> · {status().label}</text>
+              </box>
+              {entry().expanded ? (
+                <text fg={theme.muted} wrapMode="word">
+                  {expandedOutput(entry().output)}
+                </text>
+              ) : entry().status !== "running" ? (
+                <text fg={theme.muted} wrapMode="word">
+                  {collapsedOutput(entry())}
+                </text>
+              ) : null}
+            </box>
+          );
+        }}
+      </Match>
+      <Match when={props.entry.kind === "error" ? props.entry : undefined}>
+        {(entry: Accessor<ErrorEntry>) => (
+          <box flexDirection="column" marginBottom={1}>
+            <text fg={theme.error} wrapMode="word">
+              error: {entry().message}
+            </text>
+          </box>
+        )}
+      </Match>
+      <Match when={props.entry.kind === "notice" ? props.entry : undefined}>
+        {(entry: Accessor<NoticeEntry>) => (
+          <box marginBottom={1}>
             <text fg={theme.muted} wrapMode="word">
-              {collapsedOutput(entry)}
+              {entry().message}
             </text>
-          ) : null}
-        </box>
-      );
-    }
-    case "error":
-      return (
-        <box flexDirection="column" marginBottom={1}>
-          <text fg={theme.error} wrapMode="word">
-            error: {entry.message}
-          </text>
-        </box>
-      );
-    case "notice":
-      return (
-        <box marginBottom={1}>
-          <text fg={theme.muted} wrapMode="word">
-            {entry.message}
-          </text>
-        </box>
-      );
-  }
+          </box>
+        )}
+      </Match>
+      <Match when={props.entry.kind === "footer" ? props.entry : undefined}>
+        {(entry: Accessor<FooterEntry>) => (
+          <box marginBottom={1}>
+            <text fg={theme.muted}>{footerLabel(entry(), props.model)}</text>
+          </box>
+        )}
+      </Match>
+    </Switch>
+  );
 }

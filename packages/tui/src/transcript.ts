@@ -19,7 +19,15 @@ export type TranscriptEntry =
       expanded: boolean;
     }
   | { kind: "error"; id: string; message: string }
-  | { kind: "notice"; id: string; message: string };
+  | { kind: "notice"; id: string; message: string }
+  | {
+      kind: "footer";
+      id: string;
+      durationMs: number;
+      tokens?: number;
+      cost?: string;
+      interrupted?: boolean;
+    };
 
 export interface TranscriptState {
   entries: TranscriptEntry[];
@@ -76,6 +84,26 @@ export function appendNotice(state: TranscriptState, message: string): Transcrip
 export function appendError(state: TranscriptState, message: string): TranscriptState {
   const generated = nextId(state, "error-");
   return appendEntry(generated.state, { kind: "error", id: generated.id, message });
+}
+
+export interface TurnFooterMeta {
+  tokens?: number;
+  cost?: string;
+  interrupted?: boolean;
+}
+
+export function appendTurnFooter(
+  state: TranscriptState,
+  durationMs: number,
+  meta: TurnFooterMeta = {},
+): TranscriptState {
+  const generated = nextId(state, "footer-");
+  return appendEntry(generated.state, {
+    kind: "footer",
+    id: generated.id,
+    durationMs,
+    ...meta,
+  });
 }
 
 function appendText(

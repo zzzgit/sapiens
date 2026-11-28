@@ -1,3 +1,4 @@
+import type { StyleDefinitionInput } from "@opentui/core";
 import type { TuiThemeChoice } from "./types";
 
 export type ThemeName = "light" | "dark";
@@ -122,4 +123,122 @@ export function resolveTheme(
     return { name, colors: false };
   }
   return { name, colors: true, ...palette };
+}
+
+export function buildSyntaxStyles(theme: Theme): Record<string, StyleDefinitionInput> {
+  if (!theme.colors) {
+    return {};
+  }
+
+  const text = theme.fg;
+  const muted = theme.muted;
+  const accent = theme.accent;
+  const primary = theme.primary;
+  const secondary = theme.secondary;
+  const info = theme.info;
+  const success = theme.success;
+  const warn = theme.warn;
+  const error = theme.error;
+  const bg = theme.bg;
+  const type = theme.yellow ?? warn;
+
+  return {
+    default: { fg: text },
+    prompt: { fg: accent },
+    "extmark.file": { fg: warn, bold: true },
+    "extmark.agent": { fg: secondary, bold: true },
+    "extmark.paste": { fg: bg, bg: warn, bold: true },
+    comment: { fg: muted, italic: true },
+    "comment.documentation": { fg: muted, italic: true },
+    "comment.error": { fg: error, italic: true, bold: true },
+    "comment.warning": { fg: warn, italic: true, bold: true },
+    "comment.todo": { fg: info, italic: true, bold: true },
+    "comment.note": { fg: info, italic: true, bold: true },
+    string: { fg: success },
+    symbol: { fg: success },
+    "string.special": { fg: primary, underline: true },
+    "string.special.url": { fg: primary, underline: true },
+    "string.escape": { fg: accent },
+    "string.regexp": { fg: accent },
+    character: { fg: success },
+    "character.special": { fg: success },
+    number: { fg: warn },
+    float: { fg: warn },
+    boolean: { fg: warn },
+    constant: { fg: warn },
+    "constant.builtin": { fg: error },
+    keyword: { fg: accent, italic: true },
+    "keyword.return": { fg: accent, italic: true },
+    "keyword.conditional": { fg: accent, italic: true },
+    "keyword.repeat": { fg: accent, italic: true },
+    "keyword.coroutine": { fg: accent, italic: true },
+    "keyword.import": { fg: accent },
+    "keyword.export": { fg: accent },
+    "keyword.directive": { fg: accent, italic: true },
+    "keyword.modifier": { fg: accent, italic: true },
+    "keyword.exception": { fg: accent, italic: true },
+    "keyword.type": { fg: type, bold: true, italic: true },
+    "keyword.function": { fg: primary },
+    "function.method": { fg: primary },
+    "function.method.call": { fg: error },
+    "function.call": { fg: error },
+    "function.builtin": { fg: error },
+    function: { fg: primary },
+    constructor: { fg: primary },
+    variable: { fg: error },
+    "variable.parameter": { fg: error },
+    "variable.member": { fg: primary },
+    "variable.builtin": { fg: error },
+    "variable.super": { fg: error },
+    parameter: { fg: error },
+    property: { fg: error },
+    field: { fg: error },
+    operator: { fg: info },
+    "keyword.operator": { fg: info },
+    "keyword.conditional.ternary": { fg: info },
+    "punctuation.special": { fg: info },
+    "punctuation.delimiter": { fg: info },
+    punctuation: { fg: text },
+    "punctuation.bracket": { fg: text },
+    type: { fg: type },
+    "type.builtin": { fg: error },
+    "type.definition": { fg: type, bold: true },
+    module: { fg: type },
+    "module.builtin": { fg: error },
+    class: { fg: type },
+    namespace: { fg: type },
+    tag: { fg: error },
+    "tag.attribute": { fg: accent },
+    "tag.delimiter": { fg: info },
+    attribute: { fg: warn },
+    annotation: { fg: warn },
+    label: { fg: info },
+    conceal: { fg: muted },
+    "markup.heading": { fg: accent, bold: true },
+    "markup.heading.1": { fg: accent, bold: true },
+    "markup.heading.2": { fg: accent, bold: true },
+    "markup.heading.3": { fg: accent, bold: true },
+    "markup.heading.4": { fg: accent, bold: true },
+    "markup.heading.5": { fg: accent, bold: true },
+    "markup.heading.6": { fg: accent, bold: true },
+    "markup.bold": { fg: warn, bold: true },
+    "markup.strong": { fg: warn, bold: true },
+    "markup.italic": { fg: warn, italic: true },
+    "markup.list": { fg: primary },
+    "markup.list.checked": { fg: success },
+    "markup.list.unchecked": { fg: muted },
+    "markup.quote": { fg: warn, italic: true },
+    "markup.raw": { fg: success },
+    "markup.raw.block": { fg: success },
+    "markup.raw.inline": { fg: success, bg },
+    "markup.link": { fg: primary, underline: true },
+    "markup.link.label": { fg: info, underline: true },
+    "markup.link.url": { fg: primary, underline: true },
+    "markup.strikethrough": { fg: muted },
+    "markup.underline": { fg: text, underline: true },
+    "diff.plus": { fg: theme.diffAdded },
+    "diff.minus": { fg: theme.diffRemoved },
+    "diff.delta": { fg: theme.diffContext },
+    error: { fg: error },
+  };
 }

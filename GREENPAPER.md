@@ -446,6 +446,45 @@ reuses the transcript keymap. The hybrid commit-to-native model is scoped to the
 post-v1 mini mode, and its committed-output spike is an implementation task, not
 an open decision.
 
+### 11.7 Markdown Rendering (M4.4)
+
+Approved for v1 as **M4.4**. The TUI renders completed and streaming assistant
+text through OpenTUI's `MarkdownRenderable`; user messages, reasoning, tool cards,
+notices, and errors stay plain text. This milestone is TUI-only: the headless
+renderer keeps emitting plain text and NDJSON.
+
+- **No new dependencies.** OpenTUI 0.9.9 already ships `MarkdownRenderable`,
+  `CodeRenderable`, `SyntaxStyle`, tree-sitter, and the Solid `<markdown>` /
+  `<code>` bindings.
+- **Syntax style**: build one `SyntaxStyle` per TUI session from the active
+  light/dark theme via `SyntaxStyle.fromStyles(...)` owned by
+  `renderer.nativeScene`. With `NO_COLOR`, register no colors so structure still
+  renders.
+- **Token scope**: register markdown scopes (`markup.heading`, `markup.list`,
+  `markup.quote`, `markup.link`, `markup.raw`, etc.) plus a compact code scope
+  set (`keyword`, `string`, `number`, `function`, `type`, `comment`, `tag`,
+  `attribute`, and friends) mapped to the existing palette.
+- **Code highlighting**: pass the tree-sitter client from
+  `getTreeSitterClient()`; code fence languages resolve from the fence info
+  string. Highlighting is best-effort: if the worker or a parser is unavailable,
+  the code still renders unhighlighted and the TUI does not fail.
+- **Streaming**: assistant entries use `streaming` while they are the active
+  assistant text and flip to static once the turn or step finishes. Markdown
+  content updates in place rather than remounting per delta.
+- **Stable keys**: the transcript list uses `<Index>` (not `<For>`) so streaming
+  text updates the existing markdown renderable and code highlighter instead of
+  tearing it down on every delta.
+- **Fallback**: wrap markdown rendering in Solid's `ErrorBoundary`; on failure,
+  render the assistant text as plain text.
+- **Selection/paging**: markdown does not change transcript selection, scrolling,
+  or the Ctrl-O tool expansion behavior. Custom code-block pagers and clickable
+  links are deferred.
+
+**Acceptance:** headings, emphasis, lists, quotes, links, inline code, tables,
+and fenced code render; fences do not show raw backticks; code is highlighted
+when a parser is available; streaming is incremental; `bun test` and
+`bun run typecheck` pass without network access.
+
 ## 12. Extensibility (post-v1)
 
 Design-time constraints to keep doors open:
@@ -542,7 +581,7 @@ virtual terminal buffer.
 
 ## 16. Roadmap (milestones)
 
-v1 ships **M0–M4**; M4.5 and later are post-v1.
+v1 ships **M0–M4.4**; M4.5 and later are post-v1.
 
 - **M0 — Scaffold**: Bun workspace, config loader, provider wiring, model registry.
 - **M1 — Read-only agent**: agent loop + `read/glob/grep` + plain streaming CLI + `run`.
@@ -552,6 +591,9 @@ v1 ships **M0–M4**; M4.5 and later are post-v1.
 - **M3 — Act tools + permissions**: `bash`, `write`, `edit`, permission engine
   + inline TUI approval modals, and session persistence.
 - **M4 — Context**: compaction/pruning, `todo`, `webfetch`, JSON events, cost meter.
+- **M4.4 — TUI markdown**: render assistant output as streaming markdown with
+  syntax-highlighted code fences, themed syntax styles, and a plain-text
+  fallback.
 - **M4.5 — Sandbox**: OS-level confinement (Seatbelt / bubblewrap-landlock /
   container) behind the `Sandbox` seam.
 - **M5 — Extensibility**: MCP, custom commands, skills, plugins.

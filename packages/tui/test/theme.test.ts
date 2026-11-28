@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { detectThemeName, resolveTheme } from "../src/theme";
+import { buildSyntaxStyles, detectThemeName, resolveTheme } from "../src/theme";
 
 describe("detectThemeName", () => {
   test("reads the background colour from COLORFGBG", () => {
@@ -31,5 +31,26 @@ describe("resolveTheme", () => {
     expect(theme.fg).toBeDefined();
     expect(theme.accent).toBeDefined();
     expect(theme.error).toBeDefined();
+  });
+});
+
+describe("buildSyntaxStyles", () => {
+  test("maps markdown and code scopes to the active palette", () => {
+    const theme = resolveTheme("dark", {});
+    const styles = buildSyntaxStyles(theme);
+
+    expect(styles["markup.heading"]?.fg).toBe(theme.accent);
+    expect(styles["markup.link"]?.underline).toBe(true);
+    expect(styles.keyword?.fg).toBe(theme.accent);
+    expect(styles.string?.fg).toBe(theme.success);
+    expect(styles.comment?.italic).toBe(true);
+    expect(styles.default?.fg).toBe(theme.fg);
+
+    const light = buildSyntaxStyles(resolveTheme("light", {}));
+    expect(light.keyword?.fg).toBe(resolveTheme("light", {}).accent);
+  });
+
+  test("registers no colours when colour is disabled", () => {
+    expect(buildSyntaxStyles(resolveTheme(undefined, { NO_COLOR: "" }))).toEqual({});
   });
 });

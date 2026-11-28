@@ -1,5 +1,5 @@
-import type { CliRenderer } from "@opentui/core";
-import { createCliRenderer } from "@opentui/core";
+import type { CliRenderer, TreeSitterClient } from "@opentui/core";
+import { createCliRenderer, getTreeSitterClient } from "@opentui/core";
 import { render } from "@opentui/solid";
 import { App } from "./app";
 import { resolveTheme } from "./theme";
@@ -8,6 +8,12 @@ import type { TuiOptions } from "./types";
 export async function runTui(options: TuiOptions): Promise<void> {
   const env = options.env ?? process.env;
   const theme = resolveTheme(options.theme, env);
+  let treeSitterClient: TreeSitterClient | undefined;
+  try {
+    treeSitterClient = getTreeSitterClient();
+  } catch {
+    treeSitterClient = undefined;
+  }
   const renderer: CliRenderer = await createCliRenderer({
     screenMode: "alternate-screen",
     exitOnCtrlC: false,
@@ -41,6 +47,7 @@ export async function runTui(options: TuiOptions): Promise<void> {
           theme={theme}
           version={options.version ?? "0.1.0"}
           onQuit={stop}
+          {...(treeSitterClient !== undefined ? { treeSitterClient } : {})}
         />
       ),
       renderer,

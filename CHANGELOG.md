@@ -1,5 +1,23 @@
 # Changelog
 
+## M4.4 — TUI markdown
+
+- Assistant text now renders as markdown in the TUI via OpenTUI's
+  `MarkdownRenderable`: headings, emphasis, lists, quotes, links, inline code,
+  tables, and fenced code blocks. User messages, reasoning, tool cards, notices,
+  and errors stay plain text.
+- Fenced code blocks are syntax-highlighted with the tree-sitter client and a
+  theme-aware `SyntaxStyle`; light/dark palettes and `NO_COLOR` are respected.
+  Missing workers or parsers degrade to unhighlighted code.
+- Streaming assistant text updates the existing markdown renderable in place.
+  The entry list uses `<Index>` so deltas do not remount markdown or its code
+  highlighter, and `streaming` is set only for the active assistant entry.
+- Markdown rendering has a Solid `ErrorBoundary` fallback to plain text. No new
+  dependencies; OpenTUI already ships markdown, code, and tree-sitter support.
+- Added render tests for markdown structure, code-fence rendering, and themed
+  syntax colours, plus tests for the syntax-token map. The suite is now 140
+  tests total.
+
 ## M4 — Context
 
 - Added the `todo` and `webfetch` tools. `todo` replaces the session task list

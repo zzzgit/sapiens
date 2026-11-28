@@ -1,3 +1,5 @@
+import type { CapturedFrame, TreeSitterClient } from "@opentui/core";
+import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
 import { App } from "../src/app";
 import { resolveTheme } from "../src/theme";
@@ -43,6 +45,84 @@ export function fakeController(): FakeController {
   };
 }
 
+export const markdownText = [
+  "# Heading",
+  "",
+  "Some **bold** text, a [link](https://example.com), and `inline code`.",
+  "",
+  "- one",
+  "- two",
+  "",
+  "```ts",
+  "const x = 1;",
+  "function add(a: number, b: number) { return a + b; }",
+  "```",
+].join("\n");
+
+export function markdownController(): FakeController {
+  const prompts: string[] = [];
+  return {
+    prompts,
+    model: { id: "mock/model", provider: "mock" },
+    cwd: "/tmp/project",
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      events.emit("text.delta", { text: markdownText.slice(0, 40) });
+      events.emit("text.delta", { text: markdownText.slice(40) });
+      events.emit("usage", testUsage);
+      return { text: markdownText, stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+export interface AbortableController extends FakeController {
+  readonly turns: number;
+  readonly aborts: number;
+}
+
+export function abortableController(): AbortableController {
+  const prompts: string[] = [];
+  let turns = 0;
+  let aborts = 0;
+  return {
+    prompts,
+    get turns() {
+      return turns;
+    },
+    get aborts() {
+      return aborts;
+    },
+    model: { id: "mock/model", provider: "mock" },
+    cwd: "/tmp/project",
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events, signal }) {
+      prompts.push(prompt);
+      turns += 1;
+      const text = turns === 1 ? "First done." : "Second turn.";
+      events.emit("text.delta", { text });
+      if (turns === 1) {
+        events.emit("usage", testUsage);
+        return { text, stopReason: "model", usage: testUsage };
+      }
+      return new Promise((resolve) => {
+        const finish = (): void => {
+          aborts += 1;
+          resolve({ text, stopReason: "aborted", usage: testUsage });
+        };
+        if (signal.aborted) {
+          finish();
+          return;
+        }
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    },
+  };
+}
+
 export interface ApprovalController extends FakeController {
   approvals: string[];
 }
@@ -72,15 +152,22 @@ export function approvalController(): ApprovalController {
   };
 }
 
-function app(controller: TuiController) {
+function app(controller: TuiController, treeSitterClient?: TreeSitterClient) {
   return (
     <App
       controller={controller}
       theme={resolveTheme("dark", {})}
       version="0.1.0"
       onQuit={() => {}}
+      {...(treeSitterClient !== undefined ? { treeSitterClient } : {})}
     />
   );
+}
+
+export async function renderApp(controller: TuiController): Promise<TestRendererSetup> {
+  const setup = await testRender(() => app(controller), { width: 80, height: 32, exitOnCtrlC: false });
+  await setup.flush();
+  return setup;
 }
 
 export async function renderShell(controller: TuiController): Promise<string> {
@@ -104,6 +191,43 @@ export async function renderConversation(controller: FakeController): Promise<st
   } finally {
     await setup.dispose();
   }
+}
+
+async function renderMarkdownResult(
+  controller: FakeController,
+  treeSitterClient?: TreeSitterClient,
+): Promise<{ frame: string; spans: CapturedFrame }> {
+  const setup = await testRender(() => app(controller, treeSitterClient), {
+    width: 80,
+    height: 40,
+  });
+  try {
+    await setup.flush();
+    await setup.mockInput.typeText("show markdown");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => controller.prompts.length > 0);
+    await setup.waitForFrame((value) => value.includes("const x = 1;"), {
+      maxPasses: 80,
+    });
+    await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 80 });
+    return { frame: setup.captureCharFrame(), spans: setup.captureSpans() };
+  } finally {
+    await setup.dispose();
+  }
+}
+
+export async function renderMarkdown(
+  controller: FakeController,
+  treeSitterClient?: TreeSitterClient,
+): Promise<string> {
+  return (await renderMarkdownResult(controller, treeSitterClient)).frame;
+}
+
+export async function renderMarkdownSpans(
+  controller: FakeController,
+  treeSitterClient?: TreeSitterClient,
+): Promise<CapturedFrame> {
+  return (await renderMarkdownResult(controller, treeSitterClient)).spans;
 }
 
 export interface ApprovalFrames {
