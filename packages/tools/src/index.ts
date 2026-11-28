@@ -22,6 +22,19 @@ export {
   relativeDisplayPath,
   resolveToolPath,
 } from "./paths";
+export {
+  buildBubblewrapArgs,
+  buildSeatbeltProfile,
+  createSandbox,
+  describeSandbox,
+  SANDBOX_MODES,
+  type CreateSandboxOptions,
+  type Sandbox,
+  type SandboxBackend,
+  type SandboxCommand,
+  type SandboxMode,
+  type SeatbeltProfileOptions,
+} from "./sandbox";
 export { readInputSchema, readTool, READ_MAX_LINES, type ReadInput } from "./read";
 export {
   formatTodoList,

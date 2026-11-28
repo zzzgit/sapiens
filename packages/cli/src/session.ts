@@ -8,7 +8,7 @@ import {
   type AgentResponseMessage,
 } from "@sapiens/core";
 import { createLanguageModel, type ModelInfo } from "@sapiens/providers";
-import { createToolRegistry, selectTools } from "@sapiens/tools";
+import { createToolRegistry, selectTools, type Sandbox } from "@sapiens/tools";
 import type { TuiController, TuiModelSummary, TuiTurnRequest, TuiTurnResult } from "@sapiens/tui";
 
 export interface InteractiveSessionOptions {
@@ -19,6 +19,7 @@ export interface InteractiveSessionOptions {
   sessionId?: string;
   messages?: readonly AgentMessage[];
   version?: string;
+  sandbox?: Sandbox;
 }
 
 function gitBranch(cwd: string): string | undefined {
@@ -54,6 +55,7 @@ export class InteractiveSession implements TuiController {
   private readonly tools: ReturnType<typeof createToolRegistry>;
   private readonly store: FileSessionStore;
   private readonly permissions: PermissionEngine;
+  private readonly sandbox: Sandbox | undefined;
   private messages: AgentMessage[];
 
   constructor(options: InteractiveSessionOptions) {
@@ -61,6 +63,7 @@ export class InteractiveSession implements TuiController {
     this.modelInfo = options.modelInfo;
     this.model = modelSummary(options.modelInfo);
     this.cwd = options.cwd;
+    this.sandbox = options.sandbox;
     this.tools = createToolRegistry(selectTools(options.config.tools));
     this.store = new FileSessionStore({
       ...(options.sessionId !== undefined ? { id: options.sessionId } : {}),
@@ -102,6 +105,7 @@ export class InteractiveSession implements TuiController {
       events: request.events,
       permissions: this.permissions,
       ...(request.approve !== undefined ? { approve: request.approve } : {}),
+      ...(this.sandbox !== undefined ? { sandbox: this.sandbox } : {}),
     });
 
     if (result.context !== undefined) {

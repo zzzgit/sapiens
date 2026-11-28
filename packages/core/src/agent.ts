@@ -1,6 +1,11 @@
 import type { PermissionAction } from "@sapiens/config";
 import { classifyProviderError, normalizeUsage, type NormalizedUsage } from "@sapiens/providers";
-import { resolveToolPath, type ToolDefinition, type ToolRegistry } from "@sapiens/tools";
+import {
+  resolveToolPath,
+  type Sandbox,
+  type ToolDefinition,
+  type ToolRegistry,
+} from "@sapiens/tools";
 import {
   stepCountIs,
   streamText,
@@ -148,6 +153,7 @@ function buildSdkTools(
   events: EventBus<AgentEvents>,
   permissions: PermissionEngine | undefined,
   approve: PermissionApprover | undefined,
+  sandbox: Sandbox | undefined,
 ): ToolSet {
   const tools: ToolSet = {};
   for (const [name, definition] of registry) {
@@ -197,6 +203,7 @@ function buildSdkTools(
           const output = await definition.execute(input, {
             cwd,
             signal: options.abortSignal ?? signal,
+            ...(sandbox !== undefined ? { sandbox } : {}),
           });
           events.emit("tool.end", {
             id: options.toolCallId,
@@ -248,6 +255,7 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
     events,
     options.permissions,
     options.approve,
+    options.sandbox,
   );
   const maxSteps = options.config.limits.maxSteps;
 

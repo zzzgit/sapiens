@@ -13,7 +13,7 @@ import {
   type ModelRegistry,
   type ProviderName,
 } from "@sapiens/providers";
-import { createToolRegistry, selectTools } from "@sapiens/tools";
+import { createSandbox, createToolRegistry, describeSandbox, selectTools } from "@sapiens/tools";
 import {
   EventBus,
   FileSessionStore,
@@ -145,6 +145,14 @@ function resolveSessionId(options: CliOptions, io: CliIO): string | undefined {
   return undefined;
 }
 
+function createSessionSandbox(config: SapiensConfig, cwd: string) {
+  return createSandbox({
+    workspace: cwd,
+    mode: config.sandbox.mode,
+    network: config.sandbox.network,
+  });
+}
+
 function openSession(options: CliOptions, io: CliIO, modelInfo: ModelInfo): FileSessionStore {
   const id = resolveSessionId(options, io);
   return new FileSessionStore({
@@ -181,6 +189,7 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
 
   const model = createLanguageModel(modelInfo, { config, env: io.env });
   const tools = createToolRegistry(selectTools(config.tools));
+  const sandbox = createSessionSandbox(config, options.cwd);
   const session = openSession(options, io, modelInfo);
   const history = loadHistory(io, session.id);
   const permissions = new PermissionEngine({
@@ -213,6 +222,7 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
     signal: io.signal,
     events,
     permissions,
+    sandbox,
   });
 
   if (result.context !== undefined) {
@@ -231,6 +241,7 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
   renderer?.finish(result);
   jsonRenderer?.close();
   if (options.debug === true) {
+    io.stderr.write(`[debug] sandbox: ${describeSandbox(sandbox)}\n`);
     io.stderr.write(`[debug] session: ${session.id} (${session.filePath})\n`);
     io.stderr.write(
       `[debug] usage: ${result.usage.inputTokens} in / ${result.usage.outputTokens} out / ${result.usage.totalTokens} total\n`,
@@ -262,6 +273,10 @@ async function executeTui(options: CliOptions, io: CliIO): Promise<number> {
 
   const sessionId = resolveSessionId(options, io);
   const history = sessionId !== undefined ? loadHistory(io, sessionId) : [];
+  const sandbox = createSessionSandbox(config, options.cwd);
+  if (options.debug === true) {
+    io.stderr.write(`[debug] sandbox: ${describeSandbox(sandbox)}\n`);
+  }
   const session = new InteractiveSession({
     config,
     modelInfo,
@@ -270,6 +285,7 @@ async function executeTui(options: CliOptions, io: CliIO): Promise<number> {
     version: CLI_VERSION,
     ...(sessionId !== undefined ? { sessionId } : {}),
     messages: history,
+    sandbox,
   });
   const launch = io.launchTui ?? defaultLaunchTui;
   await launch({ controller: session, version: CLI_VERSION, env: io.env });

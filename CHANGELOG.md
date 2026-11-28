@@ -1,5 +1,23 @@
 # Changelog
 
+## M4.5 — Sandbox
+
+- Added a `Sandbox` seam in `@sapiens/tools`. `createSandbox` selects Seatbelt
+  (`sandbox-exec`) on macOS, bubblewrap (`bwrap`) on Linux, or a no-op backend,
+  and exposes `backend`, `active`, and `wrap(command)`.
+- Bash commands now run through the sandbox. The Seatbelt profile allows reads,
+  denies all file writes, then re-allows writes under the workspace realpath,
+  temp dirs, and device sinks; `network: false` also denies the network.
+- Added `sandbox: { mode, network }` config. `mode` is `auto` (default),
+  `off`, or `required` (fail closed when no backend exists); `network` defaults
+  to allowed. The CLI creates one sandbox per session and reports the backend
+  under `--debug`, and the TUI session forwards it to the agent.
+- Agent run options and tool contexts carry the sandbox; only `bash` spawns
+  arbitrary processes, so it is the only consumer today. Container backends can
+  be added behind the same seam.
+- Added tests for profile generation, backend selection, config merging, and a
+  real Seatbelt write-confinement check on macOS. The suite is now 154 tests.
+
 ## M4.4 — TUI markdown
 
 - Assistant text now renders as markdown in the TUI via OpenTUI's

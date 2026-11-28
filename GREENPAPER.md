@@ -485,6 +485,34 @@ and fenced code render; fences do not show raw backticks; code is highlighted
 when a parser is available; streaming is incremental; `bun test` and
 `bun run typecheck` pass without network access.
 
+### 11.8 Sandbox Seam (M4.5)
+
+Landed as **M4.5**. Bash runs under an OS sandbox when a backend is available;
+the seam keeps later container backends additive.
+
+- **Seam**: `createSandbox({ workspace, mode, network })` in `@sapiens/tools`
+  returns a `Sandbox` with `backend`, `active`, and `wrap(command)`. Tools
+  receive it through `ToolContext.sandbox`; the agent forwards
+  `AgentRunOptions.sandbox`. Only the `bash` tool spawns arbitrary processes, so
+  it is the only consumer today.
+- **Backends**: Seatbelt (`sandbox-exec` on macOS) and bubblewrap (`bwrap` on
+  Linux); otherwise `none`. The profile allows reads by default, denies all
+  file writes, then allows writes under the workspace realpath, temp dirs, and
+  device sinks (`/dev/null`, stdio, `/dev/fd`). `network: false` adds a network
+  deny; it defaults to allowed so existing commands keep working.
+- **Modes**: `sandbox.mode` is `auto` (default; fall back to none), `off`, or
+  `required` (fail closed when no backend exists).
+- **Config**: `sandbox: { mode, network }` layers like other settings; resolved
+  defaults are `{ mode: "auto", network: true }`. The CLI creates one sandbox
+  per session and logs the backend under `--debug`.
+- **Scope**: the write/edit tools still rely on the realpath guard and rule
+  engine; the OS sandbox is the real containment for spawned bash processes.
+  Container backends remain additive behind the same seam.
+
+**Acceptance:** writes inside the workspace succeed and writes outside it fail
+under Seatbelt; profile/backend selection and config merging are unit-tested;
+`bun test` and `bun run typecheck` pass.
+
 ## 12. Extensibility (post-v1)
 
 Design-time constraints to keep doors open:
@@ -551,11 +579,13 @@ content as untrusted data to reduce prompt injection.
 **Audit.** Every invocation logs tool, redacted args, decision, approver,
 duration, exit code, and output hash to the session JSONL and trace.
 
-**Sandbox (post-v1).** Keep a `Sandbox` seam (Seatbelt / bubblewrap-landlock /
-container) so `workspace-write` becomes an OS guarantee. With approvals-only
-bash gating, the OS sandbox is the primary real containment.
+**Sandbox (M4.5).** A `Sandbox` seam confines spawned bash processes so
+`workspace-write` becomes an OS guarantee: Seatbelt on macOS, bubblewrap on
+Linux, and a no-op backend where neither is available. Approvals still gate
+bash; the OS sandbox is the primary real containment. Write/edit tools keep the
+realpath guard, and container backends can plug into the same seam.
 
-**Timing (confirmed):** the OS sandbox lands as **M4.5**, before extensibility.
+**Timing (confirmed):** the OS sandbox landed as **M4.5**, before extensibility.
 
 ## 14. Observability
 

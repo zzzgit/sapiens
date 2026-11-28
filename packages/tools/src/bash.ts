@@ -63,13 +63,19 @@ export const bashTool: ToolDefinition = {
 
     const timeoutMs = input.timeoutMs ?? BASH_DEFAULT_TIMEOUT_MS;
     const detached = process.platform !== "win32";
-    const child = Bun.spawn({
+    const base = {
       cmd: shellCommand(input.command),
       cwd: context.cwd,
+      env: process.env,
+    };
+    const sandboxed = context.sandbox?.wrap(base) ?? base;
+    const child = Bun.spawn({
+      cmd: [...sandboxed.cmd],
+      cwd: sandboxed.cwd,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      env: process.env,
+      env: sandboxed.env ?? process.env,
       detached,
     });
 

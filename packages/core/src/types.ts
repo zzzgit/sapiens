@@ -1,6 +1,6 @@
 import type { SapiensConfig } from "@sapiens/config";
 import type { ModelInfo, NormalizedUsage } from "@sapiens/providers";
-import type { ToolRegistry } from "@sapiens/tools";
+import type { Sandbox, ToolRegistry } from "@sapiens/tools";
 import type { AssistantModelMessage, LanguageModel, ModelMessage, ToolModelMessage } from "ai";
 import type { AgentEvents, EventBus } from "./events";
 import type { PermissionApprover, PermissionEngine } from "./permissions";
@@ -23,6 +23,7 @@ export interface AgentRunOptions {
   maxRetries?: number;
   permissions?: PermissionEngine;
   approve?: PermissionApprover;
+  sandbox?: Sandbox;
 }
 
 export interface AgentResult {

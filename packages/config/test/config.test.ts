@@ -185,6 +185,34 @@ describe("config errors", () => {
   });
 });
 
+describe("sandbox config", () => {
+  test("defaults to auto with network allowed", () => {
+    const { config } = loadConfig({
+      cwd: makeTempDir(),
+      env: {},
+      globalPath: false,
+      projectPath: false,
+    });
+
+    expect(config.sandbox).toEqual({ mode: "auto", network: true });
+  });
+
+  test("merges sandbox layers and validates values", () => {
+    const dir = makeTempDir();
+    const globalPath = join(dir, "global.jsonc");
+    const projectPath = join(dir, "sapiens.jsonc");
+    writeJsonc(globalPath, `{ "sandbox": { "mode": "required" } }`);
+    writeJsonc(projectPath, `{ "sandbox": { "network": false } }`);
+
+    const { config } = loadConfig({ cwd: dir, env: {}, globalPath, projectPath });
+    expect(config.sandbox).toEqual({ mode: "required", network: false });
+
+    expect(() => parseConfigText(`{ "sandbox": { "mode": "bogus" } }`, "/tmp/bad.jsonc")).toThrow(
+      ConfigError,
+    );
+  });
+});
+
 describe("persistModelChoice", () => {
   test("creates a 0600 global config with the chosen model", async () => {
     const dir = makeTempDir();

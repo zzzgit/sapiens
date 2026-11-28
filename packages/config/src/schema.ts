@@ -39,6 +39,17 @@ export const limitsSchema = z
   })
   .strict();
 
+export const SANDBOX_MODES = ["auto", "off", "required"] as const;
+
+export type SandboxMode = (typeof SANDBOX_MODES)[number];
+
+export const sandboxSchema = z
+  .object({
+    mode: z.enum(SANDBOX_MODES).optional(),
+    network: z.boolean().optional(),
+  })
+  .strict();
+
 export const rawConfigSchema = z
   .object({
     model: z.string().min(1).optional(),
@@ -46,17 +57,24 @@ export const rawConfigSchema = z
     permissions: z.array(permissionRuleSchema).optional(),
     limits: limitsSchema.optional(),
     tools: z.record(z.string(), z.boolean()).optional(),
+    sandbox: sandboxSchema.optional(),
   })
   .strict();
 
 export type PermissionRule = z.infer<typeof permissionRuleSchema>;
 export type ProviderEntry = z.infer<typeof providerEntrySchema>;
 export type RawLimits = z.infer<typeof limitsSchema>;
+export type RawSandbox = z.infer<typeof sandboxSchema>;
 export type RawConfig = z.infer<typeof rawConfigSchema>;
 
 export interface ResolvedLimits {
   maxSteps: number;
   maxTokens?: number;
+}
+
+export interface ResolvedSandbox {
+  mode: SandboxMode;
+  network: boolean;
 }
 
 export interface SapiensConfig {
@@ -65,9 +83,15 @@ export interface SapiensConfig {
   permissions: PermissionRule[];
   limits: ResolvedLimits;
   tools: Record<string, boolean>;
+  sandbox: ResolvedSandbox;
 }
 
 export const DEFAULT_MAX_STEPS = 25;
+
+export const DEFAULT_SANDBOX: ResolvedSandbox = Object.freeze({
+  mode: "auto",
+  network: true,
+});
 
 export const DEFAULT_PERMISSIONS: readonly PermissionRule[] = Object.freeze([
   { action: "read", resource: "*", effect: "allow" },
@@ -86,5 +110,6 @@ export function defaultRawConfig(): RawConfig {
     permissions: DEFAULT_PERMISSIONS.map((rule) => ({ ...rule })),
     limits: { maxSteps: DEFAULT_MAX_STEPS },
     tools: {},
+    sandbox: { ...DEFAULT_SANDBOX },
   };
 }
