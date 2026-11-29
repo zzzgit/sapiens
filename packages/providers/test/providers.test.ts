@@ -52,6 +52,9 @@ describe("model registry", () => {
     expect(loaded.models.length).toBeGreaterThan(0);
     expect(loaded.defaultModelId).toBe("anthropic/claude-sonnet-4");
     expect(loaded.byId.get(loaded.defaultModelId)?.default).toBe(true);
+    expect(loaded.byId.get("anthropic/claude-sonnet-4")?.supportsReasoning).toBe(true);
+    expect(loaded.byId.get("openai/o4-mini")?.supportsReasoning).toBe(true);
+    expect(loaded.byId.get("openai/gpt-4.1")?.supportsReasoning).toBeUndefined();
   });
 
   test("finds models by canonical id, wire id, and provider/wire ref", () => {
@@ -230,7 +233,12 @@ describe("language model adapters", () => {
       supportsVision: false,
     };
     const config = baseConfig({
-      provider: { "openai-compatible": { baseURL: "http://localhost:1234/v1" } },
+      provider: {
+        "openai-compatible": {
+          baseURL: "http://localhost:1234/v1",
+          reasoningTag: "think",
+        },
+      },
     });
     const model = createLanguageModel(info, { config, env: {} }) as unknown as { modelId: string };
     expect(model.modelId).toBe("local-model");

@@ -1,3 +1,4 @@
+import type { LanguageModelV4CallOptions, SharedV4ProviderOptions } from "@ai-sdk/provider";
 import type { PermissionAction } from "@sapiens/config";
 import { classifyProviderError, normalizeUsage, type NormalizedUsage } from "@sapiens/providers";
 import {
@@ -48,6 +49,34 @@ function addUsage(left: NormalizedUsage, right: NormalizedUsage): NormalizedUsag
     cachedInputTokens: left.cachedInputTokens + right.cachedInputTokens,
     reasoningTokens: left.reasoningTokens + right.reasoningTokens,
   };
+}
+
+type ReasoningSettings = {
+  reasoning?: LanguageModelV4CallOptions["reasoning"];
+  providerOptions?: SharedV4ProviderOptions;
+};
+
+function reasoningSettings(options: AgentRunOptions): ReasoningSettings {
+  const reasoning =
+    options.config.reasoning ??
+    (options.modelInfo.supportsReasoning === true ? "medium" : undefined);
+  if (reasoning === undefined) {
+    return {};
+  }
+
+  const settings: ReasoningSettings = { reasoning };
+  if (reasoning !== "none") {
+    if (options.modelInfo.provider === "google") {
+      settings.providerOptions = {
+        google: { thinkingConfig: { includeThoughts: true } },
+      };
+    } else if (options.modelInfo.provider === "openai") {
+      settings.providerOptions = {
+        openai: { reasoningSummary: "auto" },
+      };
+    }
+  }
+  return settings;
 }
 
 function errorMessage(error: unknown): string {
@@ -319,6 +348,7 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
   try {
     const result = streamText({
       model: options.model,
+      ...reasoningSettings(options),
       system: buildSystemPrompt({
         cwd: options.cwd,
         modelId: options.modelInfo.id,

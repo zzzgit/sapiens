@@ -5,6 +5,7 @@ import {
   type ProviderEntry,
   type RawConfig,
   type RawLimits,
+  type ReasoningEffort,
   type ResolvedLimits,
   type ResolvedSandbox,
   type SapiensConfig,
@@ -15,6 +16,7 @@ function mergeProviderEntry(previous: ProviderEntry | undefined, next: ProviderE
   const apiKey = next.apiKey ?? previous?.apiKey;
   const baseURL = next.baseURL ?? previous?.baseURL;
   const headers = { ...(previous?.headers ?? {}), ...(next.headers ?? {}) };
+  const reasoningTag = next.reasoningTag ?? previous?.reasoningTag;
 
   if (apiKey !== undefined) {
     merged.apiKey = apiKey;
@@ -24,6 +26,9 @@ function mergeProviderEntry(previous: ProviderEntry | undefined, next: ProviderE
   }
   if (Object.keys(headers).length > 0) {
     merged.headers = headers;
+  }
+  if (reasoningTag !== undefined) {
+    merged.reasoningTag = reasoningTag;
   }
 
   return merged;
@@ -56,6 +61,7 @@ function mergeSandbox(previous: ResolvedSandbox, next: Partial<ResolvedSandbox>)
 
 export function resolveConfigLayers(layers: readonly RawConfig[]): SapiensConfig {
   let model: string | undefined;
+  let reasoning: ReasoningEffort | undefined;
   let provider: Record<string, ProviderEntry> = {};
   let permissions: PermissionRule[] = [];
   let limits: ResolvedLimits = { maxSteps: DEFAULT_MAX_STEPS };
@@ -65,6 +71,9 @@ export function resolveConfigLayers(layers: readonly RawConfig[]): SapiensConfig
   for (const layer of layers) {
     if (layer.model !== undefined) {
       model = layer.model;
+    }
+    if (layer.reasoning !== undefined) {
+      reasoning = layer.reasoning;
     }
     if (layer.provider !== undefined) {
       provider = mergeProviders(provider, layer.provider);
@@ -86,6 +95,9 @@ export function resolveConfigLayers(layers: readonly RawConfig[]): SapiensConfig
   const config: SapiensConfig = { provider, permissions, limits, tools, sandbox };
   if (model !== undefined) {
     config.model = model;
+  }
+  if (reasoning !== undefined) {
+    config.reasoning = reasoning;
   }
   return config;
 }

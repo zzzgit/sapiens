@@ -16,6 +16,29 @@ export const PERMISSION_EFFECTS = ["allow", "ask", "deny"] as const;
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
 export type PermissionEffect = (typeof PERMISSION_EFFECTS)[number];
 
+export const REASONING_EFFORTS = [
+  "provider-default",
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
+export const reasoningTagSchema = z.union([
+  z.string().min(1),
+  z
+    .object({
+      opening: z.string().min(1),
+      closing: z.string().min(1),
+    })
+    .strict(),
+]);
+
 export const permissionRuleSchema = z
   .object({
     action: z.enum(PERMISSION_ACTIONS),
@@ -29,6 +52,7 @@ export const providerEntrySchema = z
     apiKey: z.string().min(1).optional(),
     baseURL: z.string().url().optional(),
     headers: z.record(z.string(), z.string()).optional(),
+    reasoningTag: reasoningTagSchema.optional(),
   })
   .strict();
 
@@ -53,6 +77,7 @@ export const sandboxSchema = z
 export const rawConfigSchema = z
   .object({
     model: z.string().min(1).optional(),
+    reasoning: z.enum(REASONING_EFFORTS).optional(),
     provider: z.record(z.string(), providerEntrySchema).optional(),
     permissions: z.array(permissionRuleSchema).optional(),
     limits: limitsSchema.optional(),
@@ -79,6 +104,7 @@ export interface ResolvedSandbox {
 
 export interface SapiensConfig {
   model?: string;
+  reasoning?: ReasoningEffort;
   provider: Record<string, ProviderEntry>;
   permissions: PermissionRule[];
   limits: ResolvedLimits;

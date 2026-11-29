@@ -9,6 +9,7 @@
       "maxOutputTokens": 64000,
       "supportsTools": true,
       "supportsVision": true,
+      "supportsReasoning": true,
       "pricing": {
         "inputPer1M": 3,
         "outputPer1M": 15,
@@ -24,6 +25,7 @@
       "maxOutputTokens": 32000,
       "supportsTools": true,
       "supportsVision": true,
+      "supportsReasoning": true,
       "pricing": {
         "inputPer1M": 15,
         "outputPer1M": 75,
@@ -79,6 +81,7 @@
       "maxOutputTokens": 100000,
       "supportsTools": true,
       "supportsVision": true,
+      "supportsReasoning": true,
       "pricing": {
         "inputPer1M": 1.1,
         "outputPer1M": 4.4,
@@ -93,6 +96,7 @@
       "maxOutputTokens": 65536,
       "supportsTools": true,
       "supportsVision": true,
+      "supportsReasoning": true,
       "pricing": {
         "inputPer1M": 1.25,
         "outputPer1M": 10,
@@ -107,6 +111,7 @@
       "maxOutputTokens": 65536,
       "supportsTools": true,
       "supportsVision": true,
+      "supportsReasoning": true,
       "pricing": {
         "inputPer1M": 0.3,
         "outputPer1M": 2.5,

@@ -16,6 +16,7 @@ export interface ModelInfo {
   maxOutputTokens?: number;
   supportsTools: boolean;
   supportsVision: boolean;
+  supportsReasoning?: boolean;
   pricing?: ModelPricing;
   default?: boolean;
 }
@@ -32,7 +33,15 @@ export type ModelSelection =
 
 export interface ProviderContext {
   config: {
-    provider: Record<string, { apiKey?: string; baseURL?: string; headers?: Record<string, string> }>;
+    provider: Record<
+      string,
+      {
+        apiKey?: string;
+        baseURL?: string;
+        headers?: Record<string, string>;
+        reasoningTag?: string | { opening: string; closing: string };
+      }
+    >;
   };
   env?: Record<string, string | undefined>;
 }

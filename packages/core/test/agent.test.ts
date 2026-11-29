@@ -59,6 +59,18 @@ function textResponse(text: string) {
   ]);
 }
 
+function reasoningResponse(reasoning: string) {
+  return stream([
+    { type: "reasoning-start", id: "reasoning-1" },
+    { type: "reasoning-delta", id: "reasoning-1", delta: reasoning },
+    { type: "reasoning-end", id: "reasoning-1" },
+    { type: "text-start", id: "text-1" },
+    { type: "text-delta", id: "text-1", delta: "Answer" },
+    { type: "text-end", id: "text-1" },
+    { type: "finish", usage: usage(), finishReason: { unified: "stop", raw: "stop" } },
+  ]);
+}
+
 function toolCallResponse(toolCallId: string, toolName: string, input: unknown) {
   return stream([
     {
@@ -110,6 +122,53 @@ describe("runAgent", () => {
     expect(result.steps).toBe(1);
     expect(deltas.join("")).toBe("Hello there");
     expect(result.usage.totalTokens).toBe(8);
+  });
+
+  test("requests reasoning for capable models and streams reasoning deltas", async () => {
+    const cwd = makeTempDir();
+    const events = new EventBus<AgentEvents>();
+    const reasoning: string[] = [];
+    events.on("reasoning.delta", ({ text }) => reasoning.push(text));
+    const model = mockModel([reasoningResponse("thinking it through")]);
+
+    const result = await runAgent({
+      prompt: "Think",
+      model,
+      modelInfo: { ...modelInfo, supportsReasoning: true },
+      config: config(),
+      tools: createToolRegistry([readTool]),
+      cwd,
+      events,
+    });
+
+    expect(result.text).toBe("Answer");
+    expect(reasoning.join("")).toBe("thinking it through");
+    expect(model.doStreamCalls[0]?.reasoning).toBe("medium");
+  });
+
+  test("does not request reasoning for non-reasoning models unless configured", async () => {
+    const cwd = makeTempDir();
+    const plain = mockModel([textResponse("Hello")]);
+    await runAgent({
+      prompt: "Say hello",
+      model: plain,
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([readTool]),
+      cwd,
+    });
+    expect(plain.doStreamCalls[0]?.reasoning).toBeUndefined();
+
+    const forced = mockModel([textResponse("Hello")]);
+    await runAgent({
+      prompt: "Say hello",
+      model: forced,
+      modelInfo,
+      config: config({ reasoning: "low" }),
+      tools: createToolRegistry([readTool]),
+      cwd,
+    });
+    expect(forced.doStreamCalls[0]?.reasoning).toBe("low");
   });
 
   test("executes read tools and feeds results back to the model", async () => {

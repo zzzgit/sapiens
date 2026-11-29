@@ -117,6 +117,47 @@ describe("loadConfig", () => {
     ]);
   });
 
+  test("resolves reasoning effort layers and provider reasoning tags", () => {
+    const dir = makeTempDir();
+    const globalPath = join(dir, "global.jsonc");
+    writeJsonc(
+      globalPath,
+      `{
+        "reasoning": "low",
+        "provider": {
+          "openai-compatible": {
+            "baseURL": "http://localhost:1234/v1",
+            "reasoningTag": "think",
+          },
+        },
+      }`,
+    );
+
+    const { config } = loadConfig({
+      cwd: dir,
+      env: { SAPIENS_REASONING: "high" },
+      globalPath,
+      projectPath: false,
+    });
+
+    expect(config.reasoning).toBe("high");
+    expect(config.provider["openai-compatible"]).toEqual({
+      baseURL: "http://localhost:1234/v1",
+      reasoningTag: "think",
+    });
+  });
+
+  test("rejects an invalid reasoning effort from the environment", () => {
+    expect(() =>
+      loadConfig({
+        cwd: makeTempDir(),
+        env: { SAPIENS_REASONING: "turbo" },
+        globalPath: false,
+        projectPath: false,
+      }),
+    ).toThrow(/Invalid environment config/);
+  });
+
   test("discovers the nearest sapiens.jsonc from a nested cwd", () => {
     const root = makeTempDir();
     const nested = join(root, "a", "b");

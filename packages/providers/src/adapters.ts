@@ -1,8 +1,9 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { ProviderEntry, SapiensConfig } from "@sapiens/config";
-import type { LanguageModel } from "ai";
+import { extractReasoningMiddleware, wrapLanguageModel, type LanguageModel } from "ai";
 import { ProviderConfigError } from "./errors";
 import { envValue, PROVIDER_ENV_KEYS } from "./selection";
 import type { ModelInfo } from "./types";
@@ -16,15 +17,10 @@ function providerEntry(config: SapiensConfig, name: string): ProviderEntry | und
   return config.provider[name];
 }
 
-function providerOptions(
-  entry: ProviderEntry | undefined,
-  baseURLRequired: boolean,
-): { baseURL?: string; headers?: Record<string, string> } {
-  if (baseURLRequired && entry?.baseURL === undefined) {
-    throw new ProviderConfigError(
-      'The "openai-compatible" provider requires provider["openai-compatible"].baseURL.',
-    );
-  }
+function providerOptions(entry: ProviderEntry | undefined): {
+  baseURL?: string;
+  headers?: Record<string, string>;
+} {
   const options: { baseURL?: string; headers?: Record<string, string> } = {};
   if (entry?.baseURL !== undefined) {
     options.baseURL = entry.baseURL;
@@ -33,6 +29,19 @@ function providerOptions(
     options.headers = entry.headers;
   }
   return options;
+}
+
+function applyReasoningTag(
+  model: Exclude<LanguageModel, string>,
+  entry: ProviderEntry | undefined,
+): LanguageModel {
+  if (entry?.reasoningTag === undefined) {
+    return model;
+  }
+  return wrapLanguageModel({
+    model,
+    middleware: extractReasoningMiddleware({ tagName: entry.reasoningTag }),
+  });
 }
 
 export function createLanguageModel(
@@ -50,7 +59,10 @@ export function createLanguageModel(
           "Missing Anthropic API key. Set ANTHROPIC_API_KEY or provider.anthropic.apiKey.",
         );
       }
-      return createAnthropic({ apiKey, ...providerOptions(entry, false) })(model.model);
+      return applyReasoningTag(
+        createAnthropic({ apiKey, ...providerOptions(entry) })(model.model),
+        entry,
+      );
     }
     case "openai": {
       const apiKey = entry?.apiKey ?? envValue(env, PROVIDER_ENV_KEYS.openai);
@@ -59,7 +71,11 @@ export function createLanguageModel(
           "Missing OpenAI API key. Set OPENAI_API_KEY or provider.openai.apiKey.",
         );
       }
-      return createOpenAI({ apiKey, ...providerOptions(entry, false) }).chat(model.model);
+      const openai = createOpenAI({ apiKey, ...providerOptions(entry) });
+      return applyReasoningTag(
+        model.supportsReasoning === true ? openai(model.model) : openai.chat(model.model),
+        entry,
+      );
     }
     case "google": {
       const apiKey = entry?.apiKey ?? envValue(env, PROVIDER_ENV_KEYS.google);
@@ -68,7 +84,10 @@ export function createLanguageModel(
           "Missing Google API key. Set GOOGLE_GENERATIVE_AI_API_KEY or provider.google.apiKey.",
         );
       }
-      return createGoogleGenerativeAI({ apiKey, ...providerOptions(entry, false) })(model.model);
+      return applyReasoningTag(
+        createGoogleGenerativeAI({ apiKey, ...providerOptions(entry) })(model.model),
+        entry,
+      );
     }
     case "openai-compatible": {
       const baseURL = entry?.baseURL;
@@ -78,12 +97,15 @@ export function createLanguageModel(
         );
       }
       const apiKey = entry?.apiKey ?? (env.OPENAI_COMPATIBLE_API_KEY?.trim() || "not-needed");
-      return createOpenAI({
-        name: "openai-compatible",
-        baseURL,
-        apiKey,
-        ...providerOptions(entry, true),
-      }).chat(model.model);
+      return applyReasoningTag(
+        createOpenAICompatible({
+          name: "openai-compatible",
+          apiKey,
+          baseURL,
+          ...(entry?.headers !== undefined ? { headers: entry.headers } : {}),
+        })(model.model),
+        entry,
+      );
     }
   }
 }

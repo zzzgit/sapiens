@@ -18,6 +18,7 @@ export const modelInfoSchema = z
     maxOutputTokens: z.number().int().positive().optional(),
     supportsTools: z.boolean(),
     supportsVision: z.boolean(),
+    supportsReasoning: z.boolean().optional(),
     pricing: modelPricingSchema.optional(),
     default: z.boolean().optional(),
   })

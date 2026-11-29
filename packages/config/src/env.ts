@@ -43,6 +43,12 @@ export function configFromEnv(env: Record<string, string | undefined>): EnvConfi
     present.push("SAPIENS_MODEL");
   }
 
+  const reasoning = env.SAPIENS_REASONING?.trim();
+  if (reasoning) {
+    candidate.reasoning = reasoning;
+    present.push("SAPIENS_REASONING");
+  }
+
   const limits: Record<string, number> = {};
   const maxSteps = env.SAPIENS_MAX_STEPS?.trim();
   if (maxSteps) {
