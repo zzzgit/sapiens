@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `/sessions` opens an opencode-style searchable session picker: saved sessions
+  are listed newest first with their title and relative time, arrow keys (or
+  Ctrl-P/N) move, printable characters filter, and Enter reopens the selection.
+  Reopening rebuilds the transcript from the persisted model messages and
+  restores the title, usage/cost, permission grants, and Herdr resume target. The
+  command is refused while a turn is running, and Escape or Ctrl-C closes it.
+  Adds `listSessions`/`readSessionUsage` to core, `listSessions`/`resumeSession`
+  to `TuiController`, and a model-message-to-transcript converter.
 - Removed the OS sandbox: deleted `packages/tools/src/sandbox.ts`, its tests, the
   `Sandbox` type, `ToolContext.sandbox`, `AgentRunOptions.sandbox`,
   `sandbox: { mode, network }` config, the CLI/session wiring, and the `--debug`
@@ -62,6 +70,22 @@
 - Added `PERMISSIONS.md` covering the engine, policy algebra, request model,
   pending registry, events, audit, and a detailed opencode comparison
   (shared semantics, differences, and deferred capabilities).
+
+## `/new`
+
+- `/new` starts a fresh conversation without leaving the TUI: it clears the
+  transcript, resets the token/cost footer and the session title, and asks the
+  controller for a new session. `/clear` still only clears the view.
+- `InteractiveSession.newSession` drops the message history, rotates to a new
+  JSONL session file, forgets session-scoped permission grants, and repoints
+  Herdr's agent session and resume command at the new session.
+- `/new` is ignored while a turn is running, so an in-flight stream is never
+  pulled out from under the transcript; the notice asks to finish or abort
+  first.
+- `/help` and the unknown-command hint list the new command.
+- Added render tests for the reset and the busy guard, plus a controller test
+  for session-id rotation. The suite is now 233 tests.
+
 ## M4.10 — Sidebar todos
 
 - The sidebar now shows the session task list between Context and Modified files.

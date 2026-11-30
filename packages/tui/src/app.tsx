@@ -38,6 +38,7 @@ import {
 } from "./modified-files";
 import { copySelection } from "./selection";
 import { PermissionPrompt } from "./permission";
+import { SessionPicker } from "./sessions";
 import {
   appendError,
   appendNotice,
@@ -47,6 +48,7 @@ import {
   emptyTranscript,
   finalizeAssistant,
   toggleAllTools,
+  transcriptFromMessages,
   type TranscriptEntry,
   type TranscriptState,
 } from "./transcript";
@@ -55,6 +57,8 @@ import type {
   TuiModelSummary,
   TuiPermissionChoice,
   TuiPermissionRequest,
+  TuiSessionSnapshot,
+  TuiSessionSummary,
   TuiUsage,
 } from "./types";
 
@@ -66,7 +70,7 @@ const KEY_BINDINGS: KeyBinding[] = [
 ];
 
 const HELP =
-  "Commands: /help · /clear · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
+  "Commands: /help · /clear · /new · /sessions · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
 
 const TRANSCRIPT_PADDING_X = 2;
 const BODY_INDENT = 3;
@@ -128,6 +132,7 @@ export function App(props: AppProps): JSX.Element {
   const [usage, setUsage] = createSignal<TuiUsage>({ ...ZERO_USAGE });
   const [inputLines, setInputLines] = createSignal(1);
   const [pendingApproval, setPendingApproval] = createSignal<PendingApproval>();
+  const [sessionPicker, setSessionPicker] = createSignal<readonly TuiSessionSummary[]>();
   const renderer = useRenderer();
   const clipboard = props.clipboard ?? createClipboard(renderer, { env: props.env });
   const syntaxStyle = SyntaxStyle.fromStyles(
@@ -240,6 +245,78 @@ export function App(props: AppProps): JSX.Element {
     setState((current) => toggleAllTools(current));
   }
 
+  /** `/new` resets the conversation instead of leaving the terminal. */
+  function startNewSession(): void {
+    if (busy()) {
+      setState((current) =>
+        appendNotice(current, "[/new ignored — finish or abort the current turn first]"),
+      );
+      return;
+    }
+    props.controller.newSession?.();
+    setState(welcome(props.version));
+    setUsage({ ...ZERO_USAGE });
+    setTitle(undefined);
+    setStatus("ready");
+    textarea?.focus();
+  }
+
+  /** `/sessions` opens the saved-session picker over the transcript. */
+  function openSessionPicker(): void {
+    if (busy()) {
+      setState((current) =>
+        appendNotice(current, "[/sessions ignored — finish or abort the current turn first]"),
+      );
+      return;
+    }
+    const sessions = props.controller.listSessions?.() ?? [];
+    if (sessions.length === 0) {
+      setState((current) => appendNotice(current, "[no saved sessions yet]"));
+      return;
+    }
+    setSessionPicker(sessions);
+    setStatus("choose a session…");
+  }
+
+  function closeSessionPicker(): void {
+    setSessionPicker(undefined);
+    setStatus(busy() ? "working…" : "ready");
+    textarea?.focus();
+  }
+
+  function switchSession(id: string): void {
+    let snapshot: TuiSessionSnapshot | undefined;
+    try {
+      snapshot = props.controller.resumeSession?.(id) ?? undefined;
+    } catch (error) {
+      setSessionPicker(undefined);
+      const message = error instanceof Error ? error.message : String(error);
+      setState((current) => appendError(current, message));
+      setStatus("ready");
+      textarea?.focus();
+      return;
+    }
+    setSessionPicker(undefined);
+    if (snapshot === undefined) {
+      setState((current) =>
+        appendNotice(current, "[this session cannot be reopened]"),
+      );
+      setStatus("ready");
+      textarea?.focus();
+      return;
+    }
+    modifiedFileTracker.clear();
+    setState(
+      snapshot.messages.length > 0
+        ? transcriptFromMessages(snapshot.messages)
+        : welcome(props.version),
+    );
+    setUsage(snapshot.usage);
+    setTitle(snapshot.title);
+    setStatus("ready");
+    textarea?.focus();
+  }
+
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let copyStatusBase: string | undefined;
 
@@ -280,7 +357,7 @@ export function App(props: AppProps): JSX.Element {
     if (key.eventType === "release") {
       return;
     }
-    if (pendingApproval() !== undefined) {
+    if (pendingApproval() !== undefined || sessionPicker() !== undefined) {
       return;
     }
     if (key.ctrl && key.name === "c") {
@@ -437,9 +514,20 @@ export function App(props: AppProps): JSX.Element {
       setState(welcome(props.version));
       return;
     }
+    if (text === "/new") {
+      startNewSession();
+      return;
+    }
+    if (text === "/sessions") {
+      openSessionPicker();
+      return;
+    }
     if (text.startsWith("/")) {
       setState((current) =>
-        appendNotice(current, `Unknown command ${text}. Try /help, /clear, or /quit.`),
+        appendNotice(
+          current,
+          `Unknown command ${text}. Try /help, /clear, /new, /sessions, or /quit.`,
+        ),
       );
       return;
     }
@@ -585,6 +673,17 @@ export function App(props: AppProps): JSX.Element {
           modifiedFiles={modifiedFiles()}
         />
       ) : null}
+      <Show when={sessionPicker()}>
+        {(sessions: Accessor<readonly TuiSessionSummary[]>) => (
+          <SessionPicker
+            sessions={sessions()}
+            currentId={props.controller.sessionId}
+            theme={props.theme}
+            onSelect={(id) => switchSession(id)}
+            onClose={closeSessionPicker}
+          />
+        )}
+      </Show>
     </box>
   );
 }

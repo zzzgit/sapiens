@@ -6,10 +6,12 @@ import {
   FileSessionStore,
   latestSessionId,
   listSessionIds,
+  listSessions,
   readSessionApprovals,
   readSessionMessages,
   readSessionRecords,
   readSessionTitle,
+  readSessionUsage,
   sessionFilePath,
 } from "../src/index";
 
@@ -166,6 +168,40 @@ describe("FileSessionStore", () => {
 
     expect(listSessionIds(options)).toEqual(["newer", "older"]);
     expect(latestSessionId(options)).toBe("newer");
+  });
+
+  test("summarizes sessions with titles, metadata, and recent usage", () => {
+    const dir = makeTempDir();
+    const options = location(dir);
+    const older = new FileSessionStore({
+      ...options,
+      id: "older",
+      cwd: "/work/old",
+      model: "m",
+      provider: "mock",
+    });
+    older.appendMessage({ role: "user", content: "old" });
+    older.setTitle("Old task");
+    older.appendTurn({ stopReason: "model", steps: 1, usage: usage(3, 4) });
+    utimesSync(older.filePath, new Date(1_000), new Date(1_000));
+
+    const newer = new FileSessionStore({
+      ...options,
+      id: "newer",
+      cwd: "/work/new",
+      model: "m",
+      provider: "mock",
+    });
+    newer.appendMessage({ role: "user", content: "new" });
+    newer.appendTurn({ stopReason: "model", steps: 2, usage: usage(5, 6) });
+    utimesSync(newer.filePath, new Date(2_000), new Date(2_000));
+
+    const summaries = listSessions(options);
+    expect(summaries.map((summary) => summary.id)).toEqual(["newer", "older"]);
+    expect(summaries[0]?.cwd).toBe("/work/new");
+    expect(summaries[0]?.title).toBeUndefined();
+    expect(summaries[1]?.title).toBe("Old task");
+    expect(readSessionUsage("newer", options)).toEqual(usage(5, 6));
   });
 
   test("returns no messages for missing sessions and rejects unsafe ids", () => {

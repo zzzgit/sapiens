@@ -7,6 +7,8 @@ export type {
   TuiPermissionChoice,
   TuiPermissionRequest,
   TuiPricing,
+  TuiSessionSnapshot,
+  TuiSessionSummary,
   TuiThemeChoice,
   TuiTurnRequest,
   TuiTurnResult,

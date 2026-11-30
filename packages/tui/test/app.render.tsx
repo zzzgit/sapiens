@@ -49,6 +49,61 @@ export function fakeController(): FakeController {
   };
 }
 
+export interface NewSessionController extends FakeController {
+  readonly resets: number;
+}
+
+/** Records `/new` calls so tests can assert the controller was reset. */
+export function newSessionController(): NewSessionController {
+  const base = fakeController();
+  let resets = 0;
+  return {
+    ...base,
+    get resets() {
+      return resets;
+    },
+    newSession() {
+      resets += 1;
+    },
+  };
+}
+
+export interface SessionListController extends FakeController {
+  readonly resumed: string[];
+}
+
+/** Lists two saved sessions and rebuilds a transcript when one is reopened. */
+export function sessionListController(): SessionListController {
+  const base = fakeController();
+  const resumed: string[] = [];
+  const sessions = [
+    { id: "session-one", title: "First task", updatedAt: 2_000 },
+    { id: "session-two", title: "Second task", updatedAt: 1_000 },
+  ];
+  return {
+    ...base,
+    get resumed() {
+      return resumed;
+    },
+    listSessions() {
+      return sessions;
+    },
+    resumeSession(id) {
+      resumed.push(id);
+      const session = sessions.find((item) => item.id === id);
+      return {
+        id,
+        title: session?.title,
+        usage: testUsage,
+        messages: [
+          { role: "user", content: `saved question ${id}` },
+          { role: "assistant", content: `Reopened ${session?.title ?? id}.` },
+        ],
+      };
+    },
+  };
+}
+
 export function bashController(): FakeController {
   const prompts: string[] = [];
   return {
@@ -438,12 +493,14 @@ export function markdownController(): FakeController {
 export interface AbortableController extends FakeController {
   readonly turns: number;
   readonly aborts: number;
+  readonly resets: number;
 }
 
 export function abortableController(): AbortableController {
   const prompts: string[] = [];
   let turns = 0;
   let aborts = 0;
+  let resets = 0;
   return {
     prompts,
     get turns() {
@@ -451,6 +508,12 @@ export function abortableController(): AbortableController {
     },
     get aborts() {
       return aborts;
+    },
+    get resets() {
+      return resets;
+    },
+    newSession() {
+      resets += 1;
     },
     model: { id: "mock/model", provider: "mock" },
     cwd: "/tmp/project",

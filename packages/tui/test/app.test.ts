@@ -715,4 +715,175 @@ describe("App", () => {
       await setup.dispose();
     }
   });
+
+  test("/sessions lists saved sessions and reopens the selected one", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      const list = await setup.waitForFrame(
+        (value) =>
+          value.includes("Sessions") &&
+          value.includes("First task") &&
+          value.includes("Second task") &&
+          value.includes("Search sessions"),
+        { maxPasses: 60 },
+      );
+      expect(list).toContain("↑↓ select");
+
+      setup.mockInput.pressArrow("down");
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame(
+        (value) =>
+          value.includes("Reopened Second task.") && value.includes("saved question session-two"),
+        { maxPasses: 60 },
+      );
+
+      expect(controller.resumed).toEqual(["session-two"]);
+      expect(frame).not.toContain("Search sessions");
+      expect(frame).toContain("15 tokens");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions filters the list as you type", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First task"), { maxPasses: 60 });
+
+      await setup.mockInput.typeText("Second");
+      const filtered = await setup.waitForFrame(
+        (value) => value.includes("Second task") && !value.includes("First task"),
+        { maxPasses: 60 },
+      );
+      expect(filtered).toContain("Second");
+
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame((value) => value.includes("Reopened Second task."), {
+        maxPasses: 60,
+      });
+      expect(controller.resumed).toEqual(["session-two"]);
+      expect(frame).toContain("saved question session-two");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions is dismissed with escape", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First task"), { maxPasses: 60 });
+
+      setup.mockInput.pressEscape();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const frame = await setup.waitForFrame((value) => !value.includes("First task"), {
+        maxPasses: 60,
+      });
+      expect(frame).not.toContain("Search sessions");
+      expect(controller.resumed).toEqual([]);
+      expect(setup.renderer.currentFocusedRenderable?.constructor.name).toBe(
+        "TextareaRenderable",
+      );
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions is ignored while a turn is running", async () => {
+    const { abortableController, renderApp } = await import("./app.render");
+    const controller = abortableController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("one");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First done."), { maxPasses: 60 });
+
+      await setup.mockInput.typeText("two");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.turns === 2);
+
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame((value) => value.includes("/sessions ignored"), {
+        maxPasses: 60,
+      });
+      expect(frame).toContain("First done.");
+      expect(frame).not.toContain("Search sessions");
+    } finally {
+      setup.mockInput.pressEscape();
+      await setup.dispose();
+    }
+  });
+
+  test("/new starts a fresh session without quitting", async () => {
+    const { newSessionController, renderApp } = await import("./app.render");
+    const controller = newSessionController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("inspect src");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame(
+        (value) => value.includes("Done.") && value.includes("15 tokens"),
+        { maxPasses: 60 },
+      );
+      expect(controller.resets).toBe(0);
+
+      await setup.mockInput.typeText("/new");
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame(
+        (value) => !value.includes("Done.") && value.includes("0 tokens"),
+        { maxPasses: 60 },
+      );
+
+      expect(frame).toContain("Sapiens 0.1.0");
+      expect(frame).not.toContain("inspect src");
+      expect(controller.resets).toBe(1);
+      // The prompt stays focused so the next question can be typed right away.
+      expect(setup.renderer.currentFocusedRenderable?.constructor.name).toBe(
+        "TextareaRenderable",
+      );
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/new is ignored while a turn is running", async () => {
+    const { abortableController, renderApp } = await import("./app.render");
+    const controller = abortableController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("one");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First done."), {
+        maxPasses: 60,
+      });
+
+      await setup.mockInput.typeText("two");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.turns === 2);
+
+      await setup.mockInput.typeText("/new");
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame((value) => value.includes("/new ignored"), {
+        maxPasses: 60,
+      });
+
+      expect(controller.resets).toBe(0);
+      expect(frame).toContain("First done.");
+    } finally {
+      setup.mockInput.pressEscape();
+      await setup.dispose();
+    }
+  });
 });

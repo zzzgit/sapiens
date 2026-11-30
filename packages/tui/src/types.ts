@@ -1,4 +1,4 @@
-import type { AgentEvents, EventBus } from "@sapiens/core";
+import type { AgentEvents, AgentMessage, EventBus } from "@sapiens/core";
 
 export type TuiThemeChoice = "auto" | "light" | "dark";
 
@@ -44,6 +44,19 @@ export interface TuiTurnResult {
   title?: string;
 }
 
+export interface TuiSessionSummary {
+  id: string;
+  updatedAt: number;
+  title?: string;
+}
+
+export interface TuiSessionSnapshot {
+  id: string;
+  messages: readonly AgentMessage[];
+  usage: TuiUsage;
+  title?: string;
+}
+
 export interface TuiController {
   readonly model: TuiModelSummary;
   readonly cwd: string;
@@ -53,6 +66,24 @@ export interface TuiController {
   turn(request: TuiTurnRequest): Promise<TuiTurnResult>;
   /** Answers a pending permission request by id. */
   replyPermission?(id: string, choice: TuiPermissionChoice, message?: string): void;
+  /**
+   * Starts a fresh conversation: drops the message history, rotates the
+   * session id, and clears session-scoped state such as permissions. The TUI
+   * calls this for `/new`; controllers that do not persist a session may omit
+   * it, in which case `/new` only clears the transcript view.
+   */
+  newSession?(): void;
+  /**
+   * Lists the sessions that can be reopened, newest first. The TUI calls this
+   * for `/sessions`; omitting it hides the picker on non-persistent controllers.
+   */
+  listSessions?(): readonly TuiSessionSummary[];
+  /**
+   * Switches the active session to the given id and returns the history needed
+   * to repaint the transcript. Controllers that cannot reopen sessions may omit
+   * it.
+   */
+  resumeSession?(id: string): TuiSessionSnapshot;
 }
 
 export interface TuiOptions {

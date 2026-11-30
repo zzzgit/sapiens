@@ -68,10 +68,12 @@ export {
   generateSessionId,
   latestSessionId,
   listSessionIds,
+  listSessions,
   readSessionApprovals,
   readSessionMessages,
   readSessionRecords,
   readSessionTitle,
+  readSessionUsage,
   resolveSessionsDirectory,
   sessionFilePath,
   SESSION_FILE_EXTENSION,
@@ -80,6 +82,7 @@ export {
   type SessionLocationOptions,
   type SessionMetadata,
   type SessionRecord,
+  type SessionSummary,
 } from "./session";
 export type {
   AgentMessage,

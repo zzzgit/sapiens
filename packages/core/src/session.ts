@@ -23,6 +23,16 @@ export interface SessionHeader extends SessionMetadata {
   type: "session";
 }
 
+export interface SessionSummary {
+  id: string;
+  updatedAt: number;
+  createdAt: string;
+  cwd: string;
+  model: string;
+  provider: string;
+  title?: string;
+}
+
 export type SessionRecord =
   | SessionHeader
   | { type: "title"; at: string; title: string }
@@ -107,6 +117,60 @@ export function latestSessionId(options: SessionLocationOptions = {}): string | 
   return listSessionIds(options)[0];
 }
 
+/** Saved sessions, newest first, with the metadata the picker needs to list them. */
+export function listSessions(options: SessionLocationOptions = {}): SessionSummary[] {
+  const directory = resolveSessionsDirectory(options);
+  let entries: string[];
+  try {
+    entries = readdirSync(directory);
+  } catch {
+    return [];
+  }
+
+  const summaries: SessionSummary[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(SESSION_FILE_EXTENSION)) {
+      continue;
+    }
+    const id = entry.slice(0, -SESSION_FILE_EXTENSION.length);
+    if (!SESSION_ID_PATTERN.test(id)) {
+      continue;
+    }
+
+    let updatedAt: number;
+    try {
+      updatedAt = statSync(join(directory, entry)).mtimeMs;
+    } catch {
+      continue;
+    }
+
+    let header: SessionHeader | undefined;
+    let title: string | undefined;
+    for (const record of readSessionRecords(id, options)) {
+      if (record.type === "session") {
+        header = record;
+        if (record.title !== undefined) {
+          title = record.title;
+        }
+      } else if (record.type === "title") {
+        title = record.title;
+      }
+    }
+
+    summaries.push({
+      id,
+      updatedAt,
+      createdAt: header?.createdAt ?? "",
+      cwd: header?.cwd ?? "",
+      model: header?.model ?? "",
+      provider: header?.provider ?? "",
+      ...(title !== undefined ? { title } : {}),
+    });
+  }
+
+  return summaries.sort((left, right) => right.updatedAt - left.updatedAt);
+}
+
 export function readSessionRecords(
   id: string,
   options: SessionLocationOptions = {},
@@ -161,6 +225,31 @@ export function readSessionMessages(
     }
   }
   return messages;
+}
+
+/** Sums the normalized usage recorded by every completed turn in a session. */
+export function readSessionUsage(
+  id: string,
+  options: SessionLocationOptions = {},
+): NormalizedUsage {
+  const usage: NormalizedUsage = {
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    cachedInputTokens: 0,
+    reasoningTokens: 0,
+  };
+  for (const record of readSessionRecords(id, options)) {
+    if (record.type !== "turn") {
+      continue;
+    }
+    usage.inputTokens += record.usage.inputTokens;
+    usage.outputTokens += record.usage.outputTokens;
+    usage.totalTokens += record.usage.totalTokens;
+    usage.cachedInputTokens += record.usage.cachedInputTokens;
+    usage.reasoningTokens += record.usage.reasoningTokens;
+  }
+  return usage;
 }
 
 export function readSessionApprovals(

@@ -2,13 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EventBus, type AgentEvents } from "@sapiens/core";
+import { loadConfig } from "@sapiens/config";
+import { EventBus, FileSessionStore, type AgentEvents } from "@sapiens/core";
 import type { ModelInfo } from "@sapiens/providers";
 import type { TuiOptions } from "@sapiens/tui";
 import { CliUsageError, parseCliArgs } from "../src/args";
 import { attachJsonRenderer } from "../src/json";
 import { runCli, type CliIO } from "../src/main";
 import { attachPlainRenderer } from "../src/render";
+import { InteractiveSession } from "../src/session";
 
 const tempDirs: string[] = [];
 
@@ -272,6 +274,85 @@ describe("JSON renderer", () => {
     ]);
     expect(lines[1]).toMatchObject({ name: "read", input: { path: "a.ts" } });
     expect(lines[4]).toMatchObject({ stopReason: "model", usage: { totalTokens: 12 } });
+  });
+});
+
+describe("InteractiveSession", () => {
+  test("newSession rotates the session id", () => {
+    const cwd = makeTempDir();
+    const env = {
+      ANTHROPIC_API_KEY: "x",
+      XDG_CONFIG_HOME: join(cwd, ".config"),
+      SAPIENS_SESSIONS_DIR: join(cwd, ".sessions"),
+    };
+    const { config } = loadConfig({ cwd, env });
+    const session = new InteractiveSession({
+      config,
+      modelInfo: {
+        id: "anthropic/claude-sonnet-4",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        contextWindow: 200_000,
+        supportsTools: true,
+        supportsVision: true,
+      },
+      cwd,
+      env,
+    });
+    const before = session.sessionId;
+
+    session.newSession();
+
+    expect(session.sessionId).not.toBe(before);
+    expect(session.sessionId).toMatch(/^[0-9a-f-]{8}$/);
+    expect(session.title).toBeUndefined();
+  });
+
+  test("lists saved sessions and resumes the chosen one", () => {
+    const cwd = makeTempDir();
+    const env = {
+      ANTHROPIC_API_KEY: "x",
+      XDG_CONFIG_HOME: join(cwd, ".config"),
+      SAPIENS_SESSIONS_DIR: join(cwd, ".sessions"),
+    };
+    const saved = new FileSessionStore({
+      id: "saved123",
+      env,
+      cwd,
+      model: "anthropic/claude-sonnet-4",
+      provider: "anthropic",
+    });
+    saved.appendMessage({ role: "user", content: "earlier question" });
+    saved.appendMessage({ role: "assistant", content: "earlier answer" });
+    saved.setTitle("Earlier work");
+
+    const { config } = loadConfig({ cwd, env });
+    const session = new InteractiveSession({
+      config,
+      modelInfo: {
+        id: "anthropic/claude-sonnet-4",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        contextWindow: 200_000,
+        supportsTools: true,
+        supportsVision: true,
+      },
+      cwd,
+      env,
+    });
+
+    expect(session.listSessions()).toEqual([
+      { id: "saved123", updatedAt: expect.any(Number), title: "Earlier work" },
+    ]);
+
+    const snapshot = session.resumeSession("saved123");
+    expect(session.sessionId).toBe("saved123");
+    expect(session.title).toBe("Earlier work");
+    expect(snapshot.title).toBe("Earlier work");
+    expect(snapshot.messages).toEqual([
+      { role: "user", content: "earlier question" },
+      { role: "assistant", content: "earlier answer" },
+    ]);
   });
 });
 

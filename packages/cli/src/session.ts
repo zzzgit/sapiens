@@ -4,8 +4,11 @@ import {
   FileSessionStore,
   PermissionEngine,
   generateSessionTitle,
+  listSessions as listSessionSummaries,
   readSessionApprovals,
+  readSessionMessages,
   readSessionTitle,
+  readSessionUsage,
   runAgent,
   type AgentMessage,
   type AgentResponseMessage,
@@ -16,6 +19,8 @@ import type {
   TuiController,
   TuiModelSummary,
   TuiPermissionChoice,
+  TuiSessionSnapshot,
+  TuiSessionSummary,
   TuiTurnRequest,
   TuiTurnResult,
 } from "@sapiens/tui";
@@ -59,12 +64,14 @@ function modelSummary(modelInfo: ModelInfo): TuiModelSummary {
 export class InteractiveSession implements TuiController {
   readonly model: TuiModelSummary;
   readonly cwd: string;
-  readonly sessionId: string;
+  sessionId: string;
   readonly branch?: string;
   title?: string;
 
   private readonly config: SapiensConfig;
   private readonly modelInfo: ModelInfo;
+  private readonly env: Record<string, string | undefined>;
+  private readonly version: string | undefined;
   private readonly languageModel: ReturnType<typeof createLanguageModel>;
   private readonly tools: ReturnType<typeof createToolRegistry>;
   private store: FileSessionStore;
@@ -107,17 +114,100 @@ export class InteractiveSession implements TuiController {
       this.branch = branch;
     }
 
+    this.herdr = this.createReporter();
+    this.herdr.report("idle");
+  }
+
+  private createReporter(): HerdrReporter {
     const resumeArgv = buildSapiensResumeArgv({
       sessionId: this.sessionId,
-      modelId: options.modelInfo.id,
-      cwd: options.cwd,
+      modelId: this.modelInfo.id,
+      cwd: this.cwd,
     });
-    this.herdr = createHerdrReporter({
-      env: options.env,
+    return createHerdrReporter({
+      env: this.env,
       sessionId: this.sessionId,
       ...(resumeArgv !== undefined ? { resumeArgv } : {}),
     });
+  }
+
+  /**
+   * `/new`: forgets the conversation, rotates to a fresh session file, drops
+   * session-scoped permission grants, and repoints Herdr at the new session.
+   * Callers must not invoke this while a turn is running.
+   */
+  newSession(): void {
+    this.messages = [];
+    this.title = undefined;
+    this.permissions.close();
+    this.store = new FileSessionStore({
+      env: this.env,
+      cwd: this.cwd,
+      model: this.modelInfo.id,
+      provider: this.modelInfo.provider,
+      ...(this.version !== undefined ? { version: this.version } : {}),
+    });
+    this.sessionId = this.store.id;
+    this.permissions = new PermissionEngine({
+      rules: this.config.permissions,
+      cwd: this.cwd,
+      onGrant: (rule) => this.store.appendApproval(rule),
+      onAudit: (audit) => this.store.appendAudit(audit),
+    });
+    this.herdr.release();
+    this.herdr = this.createReporter();
     this.herdr.report("idle");
+  }
+
+  /** Saved sessions for the `/sessions` picker, newest first. */
+  listSessions(): readonly TuiSessionSummary[] {
+    return listSessionSummaries({ env: this.env }).map((summary) => ({
+      id: summary.id,
+      updatedAt: summary.updatedAt,
+      ...(summary.title !== undefined ? { title: summary.title } : {}),
+    }));
+  }
+
+  /**
+   * `/sessions` selection: repoints the store, permissions, and Herdr at a
+   * saved session and loads its history for the transcript. Callers must not
+   * invoke this while a turn is running.
+   */
+  resumeSession(id: string): TuiSessionSnapshot {
+    const messages = readSessionMessages(id, { env: this.env });
+    const title = readSessionTitle(id, { env: this.env });
+    const usage = readSessionUsage(id, { env: this.env });
+
+    this.permissions.close();
+    this.store = new FileSessionStore({
+      id,
+      env: this.env,
+      cwd: this.cwd,
+      model: this.modelInfo.id,
+      provider: this.modelInfo.provider,
+      ...(this.version !== undefined ? { version: this.version } : {}),
+    });
+    this.sessionId = this.store.id;
+    this.messages = [...messages];
+    this.title = title;
+    this.permissions = new PermissionEngine({
+      rules: this.config.permissions,
+      cwd: this.cwd,
+      sessionGrants: readSessionApprovals(id, { env: this.env }),
+      onGrant: (rule) => this.store.appendApproval(rule),
+      onAudit: (audit) => this.store.appendAudit(audit),
+    });
+
+    this.herdr.release();
+    this.herdr = this.createReporter();
+    this.herdr.report("idle");
+
+    return {
+      id: this.sessionId,
+      messages: [...this.messages],
+      usage,
+      ...(title !== undefined ? { title } : {}),
+    };
   }
 
   replyPermission(id: string, choice: TuiPermissionChoice, message?: string): void {

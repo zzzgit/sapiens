@@ -1,3 +1,4 @@
+import type { AgentMessage } from "@sapiens/core";
 import { summarizeToolInput, toolPresentation } from "./format";
 import { parseTodoInput, type TodoItem } from "./todos";
 
@@ -307,4 +308,119 @@ export function toggleAllTools(state: TranscriptState): TranscriptState {
 
 export function hasAssistantText(state: TranscriptState): boolean {
   return state.entries.some((entry) => entry.kind === "assistant" && entry.text.length > 0);
+}
+
+function userContentText(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  return content
+    .flatMap((part) => {
+      if (typeof part !== "object" || part === null) {
+        return [];
+      }
+      const record = part as Record<string, unknown>;
+      return record.type === "text" && typeof record.text === "string" ? [record.text] : [];
+    })
+    .join("\n");
+}
+
+function toolOutputResult(output: unknown): { text: string; isError: boolean } {
+  if (typeof output !== "object" || output === null) {
+    return { text: "", isError: false };
+  }
+  const record = output as Record<string, unknown>;
+  switch (record.type) {
+    case "text":
+      return { text: String(record.value ?? ""), isError: false };
+    case "error-text":
+      return { text: String(record.value ?? ""), isError: true };
+    case "json":
+      return { text: JSON.stringify(record.value), isError: false };
+    case "error-json":
+      return { text: JSON.stringify(record.value), isError: true };
+    case "execution-denied":
+      return {
+        text: typeof record.reason === "string" ? record.reason : "",
+        isError: true,
+      };
+    case "content": {
+      const value = Array.isArray(record.value) ? record.value : [];
+      const text = value
+        .flatMap((part) => {
+          if (typeof part !== "object" || part === null) {
+            return [];
+          }
+          const item = part as Record<string, unknown>;
+          return item.type === "text" && typeof item.text === "string" ? [item.text] : [];
+        })
+        .join("\n");
+      return { text, isError: false };
+    }
+    default:
+      return { text: JSON.stringify(output), isError: false };
+  }
+}
+
+/** Rebuilds the transcript from a persisted session's model messages. */
+export function transcriptFromMessages(messages: readonly AgentMessage[]): TranscriptState {
+  let state = emptyTranscript();
+
+  for (const message of messages) {
+    switch (message.role) {
+      case "user": {
+        const text = userContentText(message.content);
+        if (text.length > 0) {
+          state = appendUser(state, text);
+        }
+        break;
+      }
+      case "assistant": {
+        state = applyTranscriptEvent(state, { type: "step.start", step: 0 });
+        if (typeof message.content === "string") {
+          state = applyTranscriptEvent(state, { type: "text.delta", text: message.content });
+          break;
+        }
+        for (const part of message.content) {
+          if (part.type === "text") {
+            state = applyTranscriptEvent(state, { type: "text.delta", text: part.text });
+          } else if (part.type === "reasoning") {
+            state = applyTranscriptEvent(state, { type: "reasoning.delta", text: part.text });
+          } else if (part.type === "tool-call") {
+            state = applyTranscriptEvent(state, {
+              type: "tool.start",
+              id: part.toolCallId,
+              name: part.toolName,
+              input: part.input,
+            });
+          }
+        }
+        break;
+      }
+      case "tool": {
+        for (const part of message.content) {
+          if (part.type !== "tool-result") {
+            continue;
+          }
+          const result = toolOutputResult(part.output);
+          state = applyTranscriptEvent(state, {
+            type: "tool.end",
+            id: part.toolCallId,
+            name: part.toolName,
+            output: result.text,
+            durationMs: 0,
+            isError: result.isError,
+          });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  return state;
 }

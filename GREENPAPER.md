@@ -65,6 +65,7 @@ as settled.** All rows below are currently Confirmed.
 | Pager keys | Reuse transcript keymap | Confirmed |
 | Sandbox timing | Landed M4.5, then removed; reintroduction post-v1 | Changed |
 | TUI readability | M4.6: dedupe assistant heading, OpenCode indentation, panel tool cards, right sidebar | Confirmed |
+| TUI parity | M4.7–M4.10 + `/new`: split borders, collapsed tools, modified-file and todo sidebar sections, in-place session restart | Confirmed |
 | Ops | Logging, tracing, test strategy | Confirmed |
 | Roadmap | M0–M6 | Confirmed |
 
@@ -380,7 +381,8 @@ front-end agnostic.
 - **Inline permission prompts**: on `permission.request`, show a modal with the
   command/path/diff preview and keys `y` approve, `n` deny, `a` always-allow.
 - **Slash commands**: `/model`, `/provider`, `/new`, `/sessions`, `/compact`,
-  `/theme`, `/help`, `/quit`.
+  `/theme`, `/help`, `/quit`. Shipped so far: `/new`, `/sessions`, `/clear`,
+  `/help`, and `/quit`; the rest are open implementation tasks, tracked in 11.10.
 - **Keys**: `Enter` send, `Shift+Enter` newline, `Ctrl-C` abort current turn,
   `Ctrl-D` quit, `Esc` cancel prompt, `Tab` complete, `Ctrl-F` search.
 - **Follow**: sticky to the bottom while streaming; if the user scrolls up,
@@ -547,6 +549,60 @@ tool content align at the documented columns; tool cards render with the panel
 background; the sidebar appears only on wide terminals; `bun test` and
 `bun run typecheck` pass without network access.
 
+### 11.10 TUI Parity and `/new` (M4.7–M4.10)
+
+Landed as **M4.7–M4.10**, plus `/new`. These are TUI-only refinements worked off
+a gap list against opencode's layout; none of them touch the agent loop, the
+headless renderer, or the NDJSON surface.
+
+- **Split borders (M4.7)**: user blocks and tool cards draw left-edge and
+  right-edge `┃` rules instead of a left border only, matching OpenCode's
+  split-bordered user blocks and the siding already used by the thinking block.
+  The transcript indent is unchanged, so body text and tool titles stay at
+  column 5.
+- **Collapsed tools (M4.9)**: a successful call collapses to its title row and
+  duration with no output body, matching opencode's default of hiding completed
+  tools. `Ctrl-O` still expands everything, and failed calls keep a short
+  preview because the error text is the point of the card.
+- **Modified files (M4.8)**: the sidebar lists files changed by successful
+  `edit`/`write` calls under Context. Paths are relative to the working
+  directory (or `~`-shortened when outside it), repeated edits collapse into a
+  single `×N` row, and failed edits are omitted. opencode's per-file `+/-`
+  counts are not reproducible here because tool output carries no diffstat.
+- **Sidebar todos (M4.10)**: the session task list renders between Context and
+  Modified files, sourced from the latest successful `todo` call so the
+  transcript stays the single source of truth and no controller state is added.
+  Items use `[ ]` / `[•]` / `[✓]` markers, the in-progress row takes the warning
+  color, and the section disappears once every task is completed.
+- **`/new`**: starts a fresh conversation without leaving the TUI — clears the
+  transcript, resets the token/cost footer and session title, and asks the
+  controller for a new session. `InteractiveSession.newSession` drops the message
+  history, rotates to a new JSONL session file, forgets session-scoped permission
+  grants, and repoints Herdr's agent session and resume command. `/new` is
+  ignored while a turn is running so an in-flight stream is never pulled out from
+  under the transcript; `/clear` still only clears the view.
+- **`/sessions`**: an opencode-style picker over the transcript. It lists saved
+  sessions newest first with title and relative time, filters as the user types,
+  moves with arrows or Ctrl-P/N, and reopens the highlighted session on Enter.
+  `InteractiveSession.resumeSession` swaps the store, permission grants, and
+  Herdr target to the chosen id, and the TUI rebuilds the transcript from the
+  saved model messages while restoring the title and usage. Like `/new`, it is
+  ignored while a turn is running; Escape or Ctrl-C closes it.
+
+**Acceptance:** completed tool calls collapse to a title row and expand under
+`Ctrl-O`; failed calls keep a preview; modified-file and todo sections track the
+transcript and vanish when empty; `/new` rotates the session and `/sessions`
+reopens one, both refused while busy; render, controller, and parser tests cover
+each behavior.
+
+**Remaining TUI parity gaps.** Two layout items were never closed: the sidebar
+title position (opencode places it above Context rather than inside the scroll
+box) and the MCP and LSP sidebar sections, which are blocked on M5 (MCP) and
+unstarted (LSP). The remaining unimplemented slash commands listed in 11.3 —
+`/model`, `/provider`, `/compact`, `/theme` — are self-contained TUI and CLI work
+and are the cheapest next increment. These are implementation tasks, not open
+decisions.
+
 ## 12. Extensibility (post-v1)
 
 Design-time constraints to keep doors open:
@@ -664,7 +720,7 @@ virtual terminal buffer.
 
 ## 16. Roadmap (milestones)
 
-v1 ships **M0–M4.4**; M4.5 and later are post-v1.
+v1 shipped **M0–M4.10**. **M5** and **M6** are the remaining milestones.
 
 - **M0 — Scaffold**: Bun workspace, config loader, provider wiring, model registry.
 - **M1 — Read-only agent**: agent loop + `read/glob/grep` + plain streaming CLI + `run`.
@@ -683,6 +739,16 @@ v1 ships **M0–M4.4**; M4.5 and later are post-v1.
 - **M4.6 — TUI readability**: one assistant heading per turn, OpenCode-style
   transcript indentation, panel-backed user and tool cards, and a responsive
   right sidebar.
+- **M4.7 — Split borders**: left-and-right `┃` rules on user blocks and tool
+  cards, leaving the documented text columns untouched.
+- **M4.8 — Sidebar modified files**: files changed by successful `edit`/`write`
+  calls, path-shortened, with repeated edits collapsed to `×N`.
+- **M4.9 — Collapsed tools**: successful calls collapse to a title row and
+  duration; `Ctrl-O` expands; failures keep a short preview.
+- **M4.10 — Sidebar todos**: the session task list from the latest `todo` call,
+  with OpenCode's status markers and colors, hidden once all tasks complete.
+- **`/new`**: restart the conversation in place — new transcript, new JSONL
+  session, fresh permission grants, refused while a turn is running.
 - **M5 — Extensibility**: MCP, custom commands, skills, plugins.
 - **M6 — Server**: client/server protocol for multiple front-ends.
 
