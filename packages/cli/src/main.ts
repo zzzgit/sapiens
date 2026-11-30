@@ -288,7 +288,11 @@ async function executeTui(options: CliOptions, io: CliIO): Promise<number> {
     sandbox,
   });
   const launch = io.launchTui ?? defaultLaunchTui;
-  await launch({ controller: session, version: CLI_VERSION, env: io.env });
+  try {
+    await launch({ controller: session, version: CLI_VERSION, env: io.env });
+  } finally {
+    await session.shutdown();
+  }
   return 0;
 }
 

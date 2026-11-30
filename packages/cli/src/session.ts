@@ -12,6 +12,11 @@ import {
 import { createLanguageModel, type ModelInfo } from "@sapiens/providers";
 import { createToolRegistry, selectTools, type Sandbox } from "@sapiens/tools";
 import type { TuiController, TuiModelSummary, TuiTurnRequest, TuiTurnResult } from "@sapiens/tui";
+import {
+  buildSapiensResumeArgv,
+  createHerdrReporter,
+  type HerdrReporter,
+} from "./herdr";
 
 export interface InteractiveSessionOptions {
   config: SapiensConfig;
@@ -59,6 +64,7 @@ export class InteractiveSession implements TuiController {
   private readonly store: FileSessionStore;
   private readonly permissions: PermissionEngine;
   private readonly sandbox: Sandbox | undefined;
+  private readonly herdr: HerdrReporter;
   private messages: AgentMessage[];
 
   constructor(options: InteractiveSessionOptions) {
@@ -92,9 +98,46 @@ export class InteractiveSession implements TuiController {
     if (branch !== undefined) {
       this.branch = branch;
     }
+
+    const resumeArgv = buildSapiensResumeArgv({
+      sessionId: this.sessionId,
+      modelId: options.modelInfo.id,
+      cwd: options.cwd,
+    });
+    this.herdr = createHerdrReporter({
+      env: options.env,
+      sessionId: this.sessionId,
+      ...(resumeArgv !== undefined ? { resumeArgv } : {}),
+    });
+    this.herdr.report("idle");
   }
 
   async turn(request: TuiTurnRequest): Promise<TuiTurnResult> {
+    this.herdr.report("working");
+    const stopBlocked = request.events.on("permission.request", (event) => {
+      this.herdr.report("blocked", {
+        message: `Needs approval: ${event.tool} ${event.action} ${event.resource}`,
+      });
+    });
+    const stopWorking = request.events.on("permission.result", () => {
+      this.herdr.report("working");
+    });
+    try {
+      return await this.runTurn(request);
+    } finally {
+      stopBlocked();
+      stopWorking();
+      this.herdr.report("idle");
+    }
+  }
+
+  /** Releases Sapiens from the Herdr pane after the TUI exits. */
+  async shutdown(): Promise<void> {
+    this.herdr.release();
+    await this.herdr.flush();
+  }
+
+  private async runTurn(request: TuiTurnRequest): Promise<TuiTurnResult> {
     const user: AgentMessage = { role: "user", content: request.prompt };
     this.store.appendMessage(user);
 
