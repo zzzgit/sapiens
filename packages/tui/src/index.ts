@@ -4,7 +4,6 @@ export type {
   TuiController,
   TuiModelSummary,
   TuiOptions,
-  TuiPermissionApprover,
   TuiPermissionChoice,
   TuiPermissionRequest,
   TuiPricing,

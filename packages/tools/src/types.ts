@@ -1,10 +1,8 @@
 import type { z } from "zod";
-import type { Sandbox } from "./sandbox";
 
 export interface ToolContext {
   cwd: string;
   signal?: AbortSignal;
-  sandbox?: Sandbox;
 }
 
 export interface ToolDefinition {

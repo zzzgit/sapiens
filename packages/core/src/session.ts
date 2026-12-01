@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { PermissionRule } from "@sapiens/config";
 import type { NormalizedUsage } from "@sapiens/providers";
 import type { PermissionAudit } from "./permissions";
 import type { AgentMessage } from "./types";
@@ -28,6 +29,7 @@ export type SessionRecord =
   | { type: "message"; at: string; message: AgentMessage }
   | { type: "context"; at: string; messages: AgentMessage[] }
   | { type: "permission"; at: string; audit: PermissionAudit }
+  | { type: "approval"; at: string; rule: PermissionRule }
   | {
       type: "turn";
       at: string;
@@ -161,6 +163,26 @@ export function readSessionMessages(
   return messages;
 }
 
+export function readSessionApprovals(
+  id: string,
+  options: SessionLocationOptions = {},
+): PermissionRule[] {
+  const approvals: PermissionRule[] = [];
+  const seen = new Set<string>();
+  for (const record of readSessionRecords(id, options)) {
+    if (record.type !== "approval") {
+      continue;
+    }
+    const key = `${record.rule.action}\u0000${record.rule.resource}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    approvals.push(record.rule);
+  }
+  return approvals;
+}
+
 export class FileSessionStore {
   readonly id: string;
   readonly filePath: string;
@@ -220,6 +242,10 @@ export class FileSessionStore {
 
   appendAudit(audit: PermissionAudit): void {
     this.append({ type: "permission", at: new Date().toISOString(), audit });
+  }
+
+  appendApproval(rule: PermissionRule): void {
+    this.append({ type: "approval", at: new Date().toISOString(), rule });
   }
 
   setTitle(title: string): void {

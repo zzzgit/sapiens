@@ -43,9 +43,20 @@ describe("loadConfig", () => {
     expect(config.model).toBeUndefined();
     expect(config.limits).toEqual({ maxSteps: 25 });
     expect(config.permissions).toEqual(DEFAULT_PERMISSIONS.map((rule) => ({ ...rule })));
+    expect(config.policies).toEqual([]);
     expect(config.provider).toEqual({});
     expect(config.tools).toEqual({});
     expect(sources).toEqual([{ kind: "defaults" }]);
+  });
+
+  test("parses policy statements as an inert placeholder", () => {
+    const parsed = parseConfigText(
+      `{ "policies": [{ "action": "tool.use", "resource": "shell:sudo *", "effect": "deny" }] }`,
+      "/tmp/policies.jsonc",
+    );
+    expect(parsed.policies).toEqual([
+      { action: "tool.use", resource: "shell:sudo *", effect: "deny" },
+    ]);
   });
 
   test("layers defaults, global, project, env, and flags in order", () => {
@@ -73,7 +84,7 @@ describe("loadConfig", () => {
             "headers": { "x-project": "2" },
           },
         },
-        "permissions": [{ "action": "bash", "resource": "*", "effect": "ask" }],
+        "permissions": [{ "action": "shell", "resource": "*", "effect": "ask" }],
         "limits": { "maxSteps": 5 },
         "tools": { "webfetch": true },
       }`,
@@ -106,7 +117,7 @@ describe("loadConfig", () => {
     expect(config.permissions).toEqual([
       ...DEFAULT_PERMISSIONS,
       { action: "read", resource: "*.env", effect: "ask" },
-      { action: "bash", resource: "*", effect: "ask" },
+      { action: "shell", resource: "*", effect: "ask" },
     ]);
     expect(sources.map((source) => source.kind)).toEqual([
       "defaults",
@@ -223,34 +234,6 @@ describe("config errors", () => {
         projectPath: false,
       }),
     ).toThrow(/SAPIENS_PERMISSIONS must be valid JSON/);
-  });
-});
-
-describe("sandbox config", () => {
-  test("defaults to auto with network allowed", () => {
-    const { config } = loadConfig({
-      cwd: makeTempDir(),
-      env: {},
-      globalPath: false,
-      projectPath: false,
-    });
-
-    expect(config.sandbox).toEqual({ mode: "auto", network: true });
-  });
-
-  test("merges sandbox layers and validates values", () => {
-    const dir = makeTempDir();
-    const globalPath = join(dir, "global.jsonc");
-    const projectPath = join(dir, "sapiens.jsonc");
-    writeJsonc(globalPath, `{ "sandbox": { "mode": "required" } }`);
-    writeJsonc(projectPath, `{ "sandbox": { "network": false } }`);
-
-    const { config } = loadConfig({ cwd: dir, env: {}, globalPath, projectPath });
-    expect(config.sandbox).toEqual({ mode: "required", network: false });
-
-    expect(() => parseConfigText(`{ "sandbox": { "mode": "bogus" } }`, "/tmp/bad.jsonc")).toThrow(
-      ConfigError,
-    );
   });
 });
 

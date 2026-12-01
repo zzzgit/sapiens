@@ -1,20 +1,12 @@
 import { z } from "zod";
 
-export const PERMISSION_ACTIONS = [
-  "read",
-  "edit",
-  "bash",
-  "glob",
-  "grep",
-  "webfetch",
-  "todo",
-  "external_directory",
-] as const;
-
 export const PERMISSION_EFFECTS = ["allow", "ask", "deny"] as const;
 
-export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
+export const POLICY_EFFECTS = ["allow", "deny"] as const;
+
+export type PermissionAction = string;
 export type PermissionEffect = (typeof PERMISSION_EFFECTS)[number];
+export type PolicyEffect = (typeof POLICY_EFFECTS)[number];
 
 export const REASONING_EFFORTS = [
   "provider-default",
@@ -41,9 +33,23 @@ export const reasoningTagSchema = z.union([
 
 export const permissionRuleSchema = z
   .object({
-    action: z.enum(PERMISSION_ACTIONS),
+    action: z
+      .string()
+      .min(1)
+      .describe("Action name or wildcard pattern. Supports `*` (any) and `?` (one char)."),
     resource: z.string().min(1),
     effect: z.enum(PERMISSION_EFFECTS),
+  })
+  .strict();
+
+export const policyStatementSchema = z
+  .object({
+    action: z
+      .string()
+      .min(1)
+      .describe("Policy action name or wildcard pattern. Supports `*` (any) and `?` (one char)."),
+    resource: z.string().min(1),
+    effect: z.enum(POLICY_EFFECTS),
   })
   .strict();
 
@@ -63,33 +69,22 @@ export const limitsSchema = z
   })
   .strict();
 
-export const SANDBOX_MODES = ["auto", "off", "required"] as const;
-
-export type SandboxMode = (typeof SANDBOX_MODES)[number];
-
-export const sandboxSchema = z
-  .object({
-    mode: z.enum(SANDBOX_MODES).optional(),
-    network: z.boolean().optional(),
-  })
-  .strict();
-
 export const rawConfigSchema = z
   .object({
     model: z.string().min(1).optional(),
     reasoning: z.enum(REASONING_EFFORTS).optional(),
     provider: z.record(z.string(), providerEntrySchema).optional(),
     permissions: z.array(permissionRuleSchema).optional(),
+    policies: z.array(policyStatementSchema).optional(),
     limits: limitsSchema.optional(),
     tools: z.record(z.string(), z.boolean()).optional(),
-    sandbox: sandboxSchema.optional(),
   })
   .strict();
 
 export type PermissionRule = z.infer<typeof permissionRuleSchema>;
+export type PolicyStatement = z.infer<typeof policyStatementSchema>;
 export type ProviderEntry = z.infer<typeof providerEntrySchema>;
 export type RawLimits = z.infer<typeof limitsSchema>;
-export type RawSandbox = z.infer<typeof sandboxSchema>;
 export type RawConfig = z.infer<typeof rawConfigSchema>;
 
 export interface ResolvedLimits {
@@ -97,45 +92,32 @@ export interface ResolvedLimits {
   maxTokens?: number;
 }
 
-export interface ResolvedSandbox {
-  mode: SandboxMode;
-  network: boolean;
-}
-
 export interface SapiensConfig {
   model?: string;
   reasoning?: ReasoningEffort;
   provider: Record<string, ProviderEntry>;
   permissions: PermissionRule[];
+  policies: PolicyStatement[];
   limits: ResolvedLimits;
   tools: Record<string, boolean>;
-  sandbox: ResolvedSandbox;
 }
 
 export const DEFAULT_MAX_STEPS = 25;
 
-export const DEFAULT_SANDBOX: ResolvedSandbox = Object.freeze({
-  mode: "auto",
-  network: true,
-});
-
 export const DEFAULT_PERMISSIONS: readonly PermissionRule[] = Object.freeze([
-  { action: "read", resource: "*", effect: "allow" },
-  { action: "glob", resource: "*", effect: "allow" },
-  { action: "grep", resource: "*", effect: "allow" },
-  { action: "edit", resource: "*", effect: "allow" },
-  { action: "bash", resource: "*", effect: "allow" },
-  { action: "todo", resource: "*", effect: "allow" },
+  { action: "*", resource: "*", effect: "allow" },
   { action: "external_directory", resource: "*", effect: "ask" },
-  { action: "webfetch", resource: "*", effect: "ask" },
+  { action: "read", resource: "*.env", effect: "ask" },
+  { action: "read", resource: "*.env.*", effect: "ask" },
+  { action: "read", resource: "*.env.example", effect: "allow" },
 ]);
 
 export function defaultRawConfig(): RawConfig {
   return {
     provider: {},
     permissions: DEFAULT_PERMISSIONS.map((rule) => ({ ...rule })),
+    policies: [],
     limits: { maxSteps: DEFAULT_MAX_STEPS },
     tools: {},
-    sandbox: { ...DEFAULT_SANDBOX },
   };
 }

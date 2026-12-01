@@ -62,6 +62,20 @@ export function attachPlainRenderer(
     atLineStart = true;
   });
 
+  events.on("permission.request", ({ tool, action, resources }) => {
+    ensureNewline(streams.stderr, atLineStart);
+    streams.stderr.write(`[permission] ${tool} ${action} ${resources.join(" ")}\n`);
+    atLineStart = true;
+  });
+
+  events.on("permission.result", ({ tool, action, resources, approval, approved }) => {
+    ensureNewline(streams.stderr, atLineStart);
+    streams.stderr.write(
+      `[permission] ${tool} ${action} ${approved ? "allowed" : "denied"} (${approval}) ${resources.join(" ")}\n`,
+    );
+    atLineStart = true;
+  });
+
   events.on("error", ({ message }) => {
     ensureNewline(streams.stderr, atLineStart);
     streams.stderr.write(`error: ${message}\n`);

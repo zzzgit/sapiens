@@ -71,14 +71,14 @@ describe("read tool", () => {
     );
   });
 
-  test("refuses sensitive files and binary files", async () => {
+  test("reads sensitive files when permitted and refuses binary files", async () => {
     const cwd = makeTempDir();
     writeFile(cwd, ".env", "SECRET=1");
     writeFile(cwd, "id_rsa", "key");
     writeFile(cwd, "image.bin", Buffer.from([0x61, 0x00, 0x62]));
 
-    expect(await readTool.execute({ path: ".env" }, { cwd })).toContain("sensitive path");
-    expect(await readTool.execute({ path: "id_rsa" }, { cwd })).toContain("sensitive path");
+    expect(await readTool.execute({ path: ".env" }, { cwd })).toContain("SECRET=1");
+    expect(await readTool.execute({ path: "id_rsa" }, { cwd })).toContain("key");
     expect(await readTool.execute({ path: "image.bin" }, { cwd })).toContain("binary file");
   });
 

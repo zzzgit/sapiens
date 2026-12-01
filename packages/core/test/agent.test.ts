@@ -100,6 +100,8 @@ const modelInfo = {
   supportsVision: false,
 };
 
+const ASK_OUTSIDE = { action: "external_directory", resource: "*", effect: "ask" } as const;
+
 describe("runAgent", () => {
   test("streams text and returns the final answer", async () => {
     const cwd = makeTempDir();
@@ -277,6 +279,7 @@ describe("runAgent", () => {
     const events = new EventBus<AgentEvents>();
     const permissionEvents: string[] = [];
     events.on("permission.request", ({ tool }) => permissionEvents.push(`request:${tool}`));
+    events.on("permission.result", ({ approval }) => permissionEvents.push(`result:${approval}`));
 
     const result = await runAgent({
       prompt: "Write the file",
@@ -289,12 +292,12 @@ describe("runAgent", () => {
       tools: createToolRegistry([writeTool]),
       cwd,
       events,
-      permissions: new PermissionEngine({ rules: [...DEFAULT_PERMISSIONS], cwd }),
+      permissions: new PermissionEngine({ rules: [...DEFAULT_PERMISSIONS, ASK_OUTSIDE], cwd }),
     });
 
     expect(result.text).toBe("I could not write it.");
     expect(existsSync(outside)).toBe(false);
-    expect(permissionEvents).toEqual([]);
+    expect(permissionEvents).toEqual(["request:write", "result:reject"]);
   });
 
   test("asks for approval and runs the tool once approved", async () => {
@@ -305,6 +308,11 @@ describe("runAgent", () => {
     events.on("permission.request", ({ action }) => permissionEvents.push(`request:${action}`));
     events.on("permission.result", ({ approval }) => permissionEvents.push(`result:${approval}`));
     const approvals: string[] = [];
+    const permissions = new PermissionEngine({ rules: [...DEFAULT_PERMISSIONS, ASK_OUTSIDE], cwd });
+    events.on("permission.request", (event) => {
+      approvals.push(event.resources.join(" "));
+      permissions.reply(event.id, "once");
+    });
 
     const result = await runAgent({
       prompt: "Write the file",
@@ -317,11 +325,8 @@ describe("runAgent", () => {
       tools: createToolRegistry([writeTool]),
       cwd,
       events,
-      permissions: new PermissionEngine({ rules: [...DEFAULT_PERMISSIONS], cwd }),
-      approve: async (request) => {
-        approvals.push(request.resource);
-        return "once";
-      },
+      permissions,
+      interactive: true,
     });
 
     expect(result.text).toBe("Done.");
@@ -333,7 +338,9 @@ describe("runAgent", () => {
   test("runs workspace edits without prompting", async () => {
     const cwd = makeTempDir();
     const target = join(cwd, "inside.txt");
+    const events = new EventBus<AgentEvents>();
     const approvals: string[] = [];
+    events.on("permission.request", (event) => approvals.push(event.resources.join(" ")));
 
     const result = await runAgent({
       prompt: "Write the file",
@@ -345,11 +352,9 @@ describe("runAgent", () => {
       config: config(),
       tools: createToolRegistry([writeTool]),
       cwd,
+      events,
       permissions: new PermissionEngine({ rules: [...DEFAULT_PERMISSIONS], cwd }),
-      approve: async (request) => {
-        approvals.push(request.resource);
-        return "once";
-      },
+      interactive: true,
     });
 
     expect(result.text).toBe("Done.");

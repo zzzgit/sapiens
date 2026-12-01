@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
-import { assertNotAborted, isSensitivePath, resolveToolPath } from "./paths";
+import { assertNotAborted, resolveToolPath } from "./paths";
 import type { ToolDefinition } from "./types";
 
 export const READ_MAX_LINES = 2000;
@@ -32,7 +32,7 @@ export type ReadInput = z.infer<typeof readInputSchema>;
 export const readTool: ToolDefinition = {
   name: "read",
   description:
-    "Read a text file and return its contents with line numbers. Use offset and limit for large files; output is capped at 2000 lines. Sensitive files such as .env and private keys are refused.",
+    "Read a text file and return its contents with line numbers. Use offset and limit for large files; output is capped at 2000 lines.",
   inputSchema: readInputSchema,
   readOnly: true,
   needsPermission: false,
@@ -40,10 +40,6 @@ export const readTool: ToolDefinition = {
   async execute(rawInput, context) {
     const input = readInputSchema.parse(rawInput);
     const absolutePath = resolveToolPath(context.cwd, input.path);
-
-    if (isSensitivePath(absolutePath)) {
-      return `Error: refused to read sensitive path "${input.path}".`;
-    }
 
     assertNotAborted(context.signal);
     const buffer = await readFile(absolutePath);

@@ -1,6 +1,6 @@
 import type { PermissionAction } from "@sapiens/config";
 import type { NormalizedUsage } from "@sapiens/providers";
-import type { PermissionApprovalChoice } from "./permissions";
+import type { PermissionReply } from "./permissions";
 import type { AgentStopReason } from "./types";
 
 export interface AgentEvents {
@@ -8,13 +8,21 @@ export interface AgentEvents {
   "step.finish": { step: number; finishReason: string; usage: NormalizedUsage };
   "text.delta": { text: string };
   "reasoning.delta": { text: string };
-  "permission.request": { tool: string; action: PermissionAction; resource: string };
-  "permission.result": {
+  "permission.request": {
+    id: string;
     tool: string;
     action: PermissionAction;
-    resource: string;
-    approval: PermissionApprovalChoice;
+    resources: readonly string[];
+    save?: readonly string[];
+  };
+  "permission.result": {
+    id: string;
+    tool: string;
+    action: PermissionAction;
+    resources: readonly string[];
+    approval: PermissionReply;
     approved: boolean;
+    message?: string;
   };
   "tool.start": { id: string; name: string; input: unknown };
   "tool.end": {

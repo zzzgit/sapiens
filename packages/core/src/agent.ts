@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
+import { dirname, join, sep } from "node:path";
 import type { LanguageModelV4CallOptions, SharedV4ProviderOptions } from "@ai-sdk/provider";
 import type { PermissionAction } from "@sapiens/config";
 import { classifyProviderError, normalizeUsage, type NormalizedUsage } from "@sapiens/providers";
 import {
   resolveToolPath,
-  type Sandbox,
   type ToolDefinition,
   type ToolRegistry,
 } from "@sapiens/tools";
@@ -17,11 +18,7 @@ import {
 } from "ai";
 import { compactMessages } from "./compaction";
 import { EventBus, type AgentEvents } from "./events";
-import {
-  PermissionEngine,
-  type PermissionApprover,
-  type PermissionRequest,
-} from "./permissions";
+import { PermissionEngine, type PermissionRequest } from "./permissions";
 import { buildSystemPrompt } from "./prompt";
 import type {
   AgentMessage,
@@ -120,31 +117,384 @@ function detectDoomLoop(steps: readonly StepResult<ToolSet>[]): boolean {
   return false;
 }
 
-const PERMISSION_ACTIONS = new Set<PermissionAction>([
-  "read",
-  "edit",
-  "bash",
-  "glob",
-  "grep",
-  "webfetch",
-  "todo",
-  "external_directory",
-]);
+const ACTION_FOR_TOOL: Record<string, string> = {
+  bash: "shell",
+  write: "edit",
+};
 
 function toolAction(name: string): PermissionAction {
-  if (PERMISSION_ACTIONS.has(name as PermissionAction)) {
-    return name as PermissionAction;
+  return ACTION_FOR_TOOL[name] ?? name;
+}
+
+interface PermissionRequestContext {
+  toolCallId?: string;
+  messageId?: string;
+}
+
+/**
+ * Best-effort split of a shell command into its top-level subcommands.
+ *
+ * Splits on top-level `;`, newlines, `&&`, `||`, `|`, and background `&`, while
+ * respecting quotes and backslash escapes. Command substitutions (`$(...)` and
+ * backticks) stay part of the surrounding command but their inner commands are
+ * scanned recursively so permission rules can match them. Heredoc bodies are
+ * treated as opaque data and `#` comments are ignored.
+ */
+export function splitShellCommands(command: string): string[] {
+  const { top, nested } = scanShellCommands(stripHeredocBodies(command));
+  return [...top, ...nested];
+}
+
+interface ShellScan {
+  top: string[];
+  nested: string[];
+}
+
+function scanShellCommands(input: string): ShellScan {
+  const top: string[] = [];
+  const nested: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  let index = 0;
+
+  const push = (): void => {
+    const trimmed = current.trim();
+    if (trimmed.length > 0) {
+      top.push(trimmed);
+    }
+    current = "";
+  };
+
+  while (index < input.length) {
+    const character = input[index]!;
+
+    if (quote === "'") {
+      current += character;
+      if (character === "'") {
+        quote = undefined;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (character === "\\") {
+      current += character;
+      if (index + 1 < input.length) {
+        current += input[index + 1]!;
+        index += 2;
+      } else {
+        index += 1;
+      }
+      continue;
+    }
+
+    if (character === "$" && input[index + 1] === "(" && input[index + 2] !== "(") {
+      const end = matchParenthesis(input, index + 1);
+      if (end !== -1) {
+        const inner = scanShellCommands(stripHeredocBodies(input.slice(index + 2, end)));
+        nested.push(...inner.top, ...inner.nested);
+        current += input.slice(index, end + 1);
+        index = end + 1;
+        continue;
+      }
+    }
+    if (character === "`") {
+      const end = matchBacktick(input, index + 1);
+      if (end !== -1) {
+        const inner = scanShellCommands(stripHeredocBodies(input.slice(index + 1, end)));
+        nested.push(...inner.top, ...inner.nested);
+        current += input.slice(index, end + 1);
+        index = end + 1;
+        continue;
+      }
+    }
+
+    if (quote === '"') {
+      if (character === '"') {
+        quote = undefined;
+      }
+      current += character;
+      index += 1;
+      continue;
+    }
+
+    if (character === "'") {
+      quote = "'";
+      current += character;
+      index += 1;
+      continue;
+    }
+    if (character === '"') {
+      quote = '"';
+      current += character;
+      index += 1;
+      continue;
+    }
+
+    if (character === "#" && (current.length === 0 || /\s$/.test(current))) {
+      while (index < input.length && input[index] !== "\n") {
+        index += 1;
+      }
+      continue;
+    }
+
+    if (character === "\n" || character === ";") {
+      push();
+      index += 1;
+      continue;
+    }
+    if (character === "&" && input[index + 1] === "&") {
+      push();
+      index += 2;
+      continue;
+    }
+    if (character === "|" && input[index + 1] === "|") {
+      push();
+      index += 2;
+      continue;
+    }
+    if (character === "|") {
+      push();
+      index += 1;
+      continue;
+    }
+    if (character === "&") {
+      const previous = current.trimEnd().slice(-1);
+      if (previous === ">" || previous === "<" || input[index + 1] === ">") {
+        current += character;
+      } else {
+        push();
+      }
+      index += 1;
+      continue;
+    }
+
+    current += character;
+    index += 1;
   }
-  if (name === "write") {
-    return "edit";
+
+  push();
+  return { top, nested };
+}
+
+function matchParenthesis(input: string, openIndex: number): number {
+  let depth = 0;
+  let quote: "'" | '"' | undefined;
+
+  for (let index = openIndex; index < input.length; index += 1) {
+    const character = input[index]!;
+
+    if (quote === "'") {
+      if (character === "'") {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (character === "\\") {
+      index += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (character === '"') {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (character === "'") {
+      quote = "'";
+      continue;
+    }
+    if (character === '"') {
+      quote = '"';
+      continue;
+    }
+    if (character === "(") {
+      depth += 1;
+      continue;
+    }
+    if (character === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        return index;
+      }
+    }
   }
-  return "read";
+
+  return -1;
+}
+
+function matchBacktick(input: string, startIndex: number): number {
+  for (let index = startIndex; index < input.length; index += 1) {
+    if (input[index] === "\\") {
+      index += 1;
+      continue;
+    }
+    if (input[index] === "`") {
+      return index;
+    }
+  }
+  return -1;
+}
+
+interface Heredoc {
+  delimiter: string;
+  stripTabs: boolean;
+}
+
+function stripHeredocBodies(input: string): string {
+  let output = "";
+  let quote: "'" | '"' | undefined;
+  let index = 0;
+  let pending: Heredoc[] = [];
+
+  while (index < input.length) {
+    const character = input[index]!;
+
+    if (quote === "'") {
+      output += character;
+      if (character === "'") {
+        quote = undefined;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (character === "\\") {
+      output += character;
+      if (index + 1 < input.length) {
+        output += input[index + 1]!;
+        index += 2;
+      } else {
+        index += 1;
+      }
+      continue;
+    }
+
+    if (quote === '"') {
+      if (character === '"') {
+        quote = undefined;
+      }
+      output += character;
+      index += 1;
+      continue;
+    }
+
+    if (character === "'") {
+      quote = "'";
+      output += character;
+      index += 1;
+      continue;
+    }
+    if (character === '"') {
+      quote = '"';
+      output += character;
+      index += 1;
+      continue;
+    }
+
+    if (character === "<" && input[index + 1] === "<" && input[index + 2] !== "<") {
+      let cursor = index + 2;
+      let stripTabs = false;
+      if (input[cursor] === "-") {
+        stripTabs = true;
+        cursor += 1;
+      }
+      while (input[cursor] === " " || input[cursor] === "\t") {
+        cursor += 1;
+      }
+      const match = /^[^\s;&|<>()]+/.exec(input.slice(cursor));
+      if (match !== null) {
+        const token = match[0]!;
+        let delimiter = token;
+        if (
+          (delimiter.startsWith("'") && delimiter.endsWith("'")) ||
+          (delimiter.startsWith('"') && delimiter.endsWith('"'))
+        ) {
+          delimiter = delimiter.slice(1, -1);
+        }
+        pending.push({ delimiter, stripTabs });
+        output += input.slice(index, cursor + token.length);
+        index = cursor + token.length;
+        continue;
+      }
+    }
+
+    if (character === "\n" && pending.length > 0) {
+      output += character;
+      index += 1;
+      for (const doc of pending) {
+        while (index < input.length) {
+          let lineEnd = input.indexOf("\n", index);
+          if (lineEnd === -1) {
+            lineEnd = input.length;
+          }
+          let line = input.slice(index, lineEnd);
+          index = lineEnd < input.length ? lineEnd + 1 : lineEnd;
+          if (doc.stripTabs) {
+            line = line.replace(/^\t+/, "");
+          }
+          if (line === doc.delimiter) {
+            break;
+          }
+        }
+      }
+      pending = [];
+      continue;
+    }
+
+    output += character;
+    index += 1;
+  }
+
+  return output;
+}
+
+function webfetchSavePatterns(url: string): readonly string[] {
+  if (/[*?]/.test(url)) {
+    return [];
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return [];
+    }
+    return [parsed.origin, `${parsed.origin}/*`];
+  } catch {
+    return [];
+  }
+}
+
+function fileSavePatterns(path: string): readonly string[] {
+  const directory = dirname(path);
+  if (directory === path || directory === "" || directory === sep) {
+    return [path];
+  }
+  return [join(directory, "*")];
+}
+
+function permissionMetadata(
+  action: PermissionAction,
+  path: string | undefined,
+  url: string | undefined,
+  command: string | undefined,
+): Record<string, unknown> | undefined {
+  if (action === "shell" && command !== undefined) {
+    return { command };
+  }
+  if (action === "webfetch" && url !== undefined) {
+    return { url };
+  }
+  if (path !== undefined) {
+    return { path };
+  }
+  return undefined;
 }
 
 function buildPermissionRequest(
   definition: ToolDefinition,
   input: unknown,
   cwd: string,
+  context: PermissionRequestContext = {},
 ): PermissionRequest {
   const record =
     typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
@@ -158,20 +508,44 @@ function buildPermissionRequest(
     }
   }
 
-  let resource: string;
-  if (action === "bash") {
-    resource = typeof record.command === "string" ? record.command : "";
+  const command = typeof record.command === "string" ? record.command : undefined;
+  const url = typeof record.url === "string" ? record.url : undefined;
+
+  let resources: string[];
+  if (action === "shell") {
+    const parsed = splitShellCommands(command ?? "");
+    resources = parsed.length > 0 ? parsed : [command ?? ""];
   } else if (action === "webfetch") {
-    resource = typeof record.url === "string" ? record.url : "";
+    resources = [url ?? ""];
   } else {
-    resource = path ?? cwd;
+    resources = [path ?? cwd];
   }
+
+  let save: readonly string[] | undefined;
+  if (action === "edit" && path !== undefined) {
+    save = fileSavePatterns(path);
+  } else if (action === "webfetch" && url !== undefined) {
+    save = webfetchSavePatterns(url);
+  }
+
+  const metadata = permissionMetadata(action, path, url, command);
 
   return {
     tool: definition.name,
     action,
-    resource,
+    resources,
     ...(path !== undefined ? { path } : {}),
+    ...(save !== undefined ? { save } : {}),
+    ...(metadata !== undefined ? { metadata } : {}),
+    ...(context.toolCallId !== undefined
+      ? {
+          source: {
+            type: "tool" as const,
+            id: context.toolCallId,
+            ...(context.messageId !== undefined ? { messageID: context.messageId } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -181,8 +555,8 @@ function buildSdkTools(
   signal: AbortSignal | undefined,
   events: EventBus<AgentEvents>,
   permissions: PermissionEngine | undefined,
-  approve: PermissionApprover | undefined,
-  sandbox: Sandbox | undefined,
+  batchId: string,
+  interactive: boolean,
 ): ToolSet {
   const tools: ToolSet = {};
   for (const [name, definition] of registry) {
@@ -194,30 +568,21 @@ function buildSdkTools(
         events.emit("tool.start", { id: options.toolCallId, name, input });
         try {
           if (permissions !== undefined) {
-            const request = buildPermissionRequest(definition, input, cwd);
-            const approver: PermissionApprover | undefined =
-              approve === undefined
-                ? undefined
-                : async (pending) => {
-                    events.emit("permission.request", {
-                      tool: pending.tool,
-                      action: pending.action,
-                      resource: pending.resource,
-                    });
-                    const approval = await approve(pending);
-                    events.emit("permission.result", {
-                      tool: pending.tool,
-                      action: pending.action,
-                      resource: pending.resource,
-                      approval,
-                      approved: approval !== "reject",
-                    });
-                    return approval;
-                  };
+            const request = buildPermissionRequest(definition, input, cwd, {
+              toolCallId: options.toolCallId,
+              messageId: batchId,
+            });
+            const asked = permissions.ask(request);
+            if (asked.effect === "ask" && !interactive) {
+              permissions.reply(asked.id, "reject");
+            }
 
-            const outcome = await permissions.authorize(request, approver);
+            const outcome = await asked.outcome;
             if (outcome.effect === "deny") {
-              const message = `Error: permission denied for ${request.action} on ${request.resource}.`;
+              const message =
+                outcome.message !== undefined
+                  ? `Error: ${outcome.message}`
+                  : `Error: permission denied for ${request.action} on ${request.resources.join(", ")}.`;
               events.emit("tool.end", {
                 id: options.toolCallId,
                 name,
@@ -232,7 +597,6 @@ function buildSdkTools(
           const output = await definition.execute(input, {
             cwd,
             signal: options.abortSignal ?? signal,
-            ...(sandbox !== undefined ? { sandbox } : {}),
           });
           events.emit("tool.end", {
             id: options.toolCallId,
@@ -277,14 +641,24 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
   }
 
   const events = options.events ?? new EventBus<AgentEvents>();
+  const batchId = randomUUID();
+  const interactive = options.interactive === true;
+  options.permissions?.setEventSink({
+    request: (event) => events.emit("permission.request", event),
+    result: (event) => events.emit("permission.result", event),
+  });
+  const onAbort = (): void => {
+    options.permissions?.rejectPending();
+  };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
   const tools = buildSdkTools(
     options.tools,
     options.cwd,
     options.signal,
     events,
     options.permissions,
-    options.approve,
-    options.sandbox,
+    batchId,
+    interactive,
   );
   const maxSteps = options.config.limits.maxSteps;
 
@@ -481,5 +855,9 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
       result.error = message;
     }
     return finish(events, result);
+  } finally {
+    options.signal?.removeEventListener("abort", onAbort);
+    options.permissions?.setEventSink(undefined);
+    options.permissions?.rejectPending();
   }
 }

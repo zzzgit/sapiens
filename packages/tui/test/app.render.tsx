@@ -7,7 +7,7 @@ import { testRender } from "@opentui/solid";
 import { App } from "../src/app";
 import type { Clipboard, ClipboardStatus } from "../src/clipboard";
 import { resolveTheme } from "../src/theme";
-import type { TuiController, TuiUsage } from "../src/types";
+import type { TuiController, TuiPermissionChoice, TuiUsage } from "../src/types";
 
 export const testUsage: TuiUsage = {
   inputTokens: 10,
@@ -487,6 +487,7 @@ export interface ApprovalController extends FakeController {
 export function approvalController(): ApprovalController {
   const prompts: string[] = [];
   const approvals: string[] = [];
+  const pending = new Map<string, (choice: TuiPermissionChoice) => void>();
   return {
     prompts,
     approvals,
@@ -494,17 +495,36 @@ export function approvalController(): ApprovalController {
     cwd: "/tmp/project",
     sessionId: "abc12345",
     branch: "main",
-    async turn({ prompt, events, approve }) {
+    replyPermission(id, choice) {
+      approvals.push(choice);
+      const resolve = pending.get(id);
+      pending.delete(id);
+      resolve?.(choice);
+    },
+    async turn({ prompt, events }) {
       prompts.push(prompt);
       events.emit("step.start", { step: 1 });
-      const choice = await approve?.({
-        tool: "bash",
-        action: "bash",
-        resource: "rm -rf build",
+      const id = "per_1";
+      const choice = await new Promise<TuiPermissionChoice>((resolve) => {
+        pending.set(id, resolve);
+        events.emit("permission.request", {
+          id,
+          tool: "bash",
+          action: "shell",
+          resources: ["rm -rf build"],
+          save: ["rm *"],
+        });
       });
-      approvals.push(choice ?? "none");
-      events.emit("text.delta", { text: `decision ${choice ?? "none"}` });
-      return { text: `decision ${choice ?? "none"}`, stopReason: "model", usage: testUsage };
+      events.emit("permission.result", {
+        id,
+        tool: "bash",
+        action: "shell",
+        resources: ["rm -rf build"],
+        approval: choice,
+        approved: choice !== "reject",
+      });
+      events.emit("text.delta", { text: `decision ${choice}` });
+      return { text: `decision ${choice}`, stopReason: "model", usage: testUsage };
     },
   };
 }
@@ -761,10 +781,10 @@ export async function renderApproval(controller: ApprovalController): Promise<Ap
     await setup.flush();
     await setup.mockInput.typeText("clean build");
     setup.mockInput.pressEnter();
-    const modal = await setup.waitForFrame((frame) => frame.includes("permission required"), {
+    const modal = await setup.waitForFrame((frame) => frame.includes("Permission required"), {
       maxPasses: 40,
     });
-    setup.mockInput.pressKey("y");
+    setup.mockInput.pressEnter();
     const done = await setup.waitForFrame((frame) => frame.includes("decision once"), {
       maxPasses: 40,
     });

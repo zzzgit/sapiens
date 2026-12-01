@@ -22,23 +22,19 @@ export interface TuiModelSummary {
   pricing?: TuiPricing;
 }
 
-export type TuiPermissionChoice = "once" | "session" | "reject";
+export type TuiPermissionChoice = "once" | "always" | "reject";
 
 export interface TuiPermissionRequest {
   tool: string;
   action: string;
-  resource: string;
+  resources: readonly string[];
+  save?: readonly string[];
 }
-
-export type TuiPermissionApprover = (
-  request: TuiPermissionRequest,
-) => Promise<TuiPermissionChoice>;
 
 export interface TuiTurnRequest {
   prompt: string;
   events: EventBus<AgentEvents>;
   signal: AbortSignal;
-  approve?: TuiPermissionApprover;
 }
 
 export interface TuiTurnResult {
@@ -55,6 +51,8 @@ export interface TuiController {
   readonly branch?: string;
   readonly title?: string;
   turn(request: TuiTurnRequest): Promise<TuiTurnResult>;
+  /** Answers a pending permission request by id. */
+  replyPermission?(id: string, choice: TuiPermissionChoice, message?: string): void;
 }
 
 export interface TuiOptions {

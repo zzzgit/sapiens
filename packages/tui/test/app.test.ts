@@ -114,14 +114,18 @@ describe("App", () => {
     }
   });
 
-  test("shows an inline permission modal and approves with y", async () => {
+  test("shows an inline permission panel and approves with enter", async () => {
     const { approvalController, renderApproval } = await import("./app.render");
     const controller = approvalController();
     const frames = await renderApproval(controller);
 
-    expect(frames.modal).toContain("permission required");
-    expect(frames.modal).toContain("bash");
-    expect(frames.modal).toContain("rm -rf build");
+    expect(frames.modal).toContain("Permission required");
+    expect(frames.modal).toContain("Shell command");
+    expect(frames.modal).toContain("$ rm -rf build");
+    expect(frames.modal).toContain("Allow once");
+    expect(frames.modal).toContain("Allow always");
+    expect(frames.modal).toContain("Reject");
+    expect(frames.modal).toContain("enter confirm");
     expect(controller.approvals).toEqual(["once"]);
     expect(frames.done).toContain("decision once");
   });

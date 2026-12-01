@@ -1,5 +1,67 @@
 # Changelog
 
+## Unreleased
+
+- Removed the OS sandbox: deleted `packages/tools/src/sandbox.ts`, its tests, the
+  `Sandbox` type, `ToolContext.sandbox`, `AgentRunOptions.sandbox`,
+  `sandbox: { mode, network }` config, the CLI/session wiring, and the `--debug`
+  sandbox line. `bash` now spawns directly.
+- Defaults now allow everything (`*` on `*`) and ask only for `.env` reads
+  (`*.env`, `*.env.*`; `*.env.example` is allowed). Sensitive files are no longer
+  hard-coded in the permission engine or the `read` tool; the `grep` tool still
+  skips them. VCS-write checks were removed.
+- `external_directory` now gates `read` and `edit` paths outside `cwd`; external
+  reads ask too. Permission actions are plain strings (`bash` → `shell`,
+  `write` → `edit`), and matching supports a trailing ` *` optional-argument form
+  plus `~`/`$HOME` expansion in path-action patterns.
+- Fixed external-path gating: the default catch-all allow rule also matched
+  `external_directory`, so outside-`cwd` reads and edits were allowed without a
+  prompt. Defaults now include `external_directory *` → `ask` after the
+  catch-all, which later config rules can override.
+- Added a `policies` config list (`allow`/`deny`) and a `PolicyEngine` seam; the
+  shipped `createNoopPolicyEngine` does not enforce it yet.
+- Session grants persist as `approval` records in the session JSONL and reload
+  with `readSessionApprovals` when a session reopens; `/new` starts without them.
+- `reply`/`rejectPending` accept an optional `message`; rejecting rejects every
+  pending request (no longer only the `source.messageID` batch). The message
+  flows through outcomes, audit records, events, and the agent's tool error.
+- Shell scanner: splits background `&`, preserves redirections (`2>&1`, `&>`),
+  surfaces `$(...)`/backtick commands as extra resources, skips `#` comments, and
+  treats heredoc bodies as opaque.
+- Moved the TUI permission modal into `packages/tui/src/permission.tsx`.
+
+## Permission engine consolidation (0.2.0)
+
+- Consolidated the engine around an opencode-style policy algebra: ordered
+  `override` layers plus `fallback` grants that settle `ask` without overriding
+  `allow` or `deny` (`evaluate`, `evaluateAll`, `reachableEffects`,
+  `isActionDenied`, `hasDeny`, `relevant`).
+- Rules accept wildcard actions (`*`, `?`); path actions
+  (`read`/`edit`/`external_directory`) match case-insensitively on macOS and
+  Windows.
+- Requests carry `resources[]`, tool-supplied `save` patterns, `metadata`, and
+  `source`. Bash splits into top-level subcommands; edit saves the parent
+  directory; webfetch saves the origin; bash saves nothing.
+- The engine owns pending requests (`ask`/`reply`/`listPending`/`close`):
+  `reject` cancels the same `source.messageID` batch; `always` saves grants and
+  releases now-allowed pending requests; abort and close reject everything.
+- The engine emits `permission.request`/`permission.result` through an injected
+  sink; audit records include the matched rule, source, and metadata.
+- Approval vocabulary is `once` / `always` / `reject`. The TUI answers by id
+  through `controller.replyPermission`, and the modal shows the resources plus
+  the `always` save scope.
+- Headless runs return a nonzero status when a permission is denied; the plain
+  renderer prints permission lines.
+- Migrations: `PermissionRequest.resource` → `resources: string[]`;
+  `PermissionApprovalChoice` and `"session"` → `PermissionReply` and `"always"`;
+  the agent/TUI `approve` callback → `TuiController.replyPermission(id, choice)`.
+  The `PermissionApprover`/`engine.authorize` compatibility adapter is removed;
+  headless callers fail closed on `ask`, and interactive callers answer through
+  `reply`.
+- Tests: 253 pass (`bun test`); `bun run typecheck` clean.
+- Added `PERMISSIONS.md` covering the engine, policy algebra, request model,
+  pending registry, events, audit, and a detailed opencode comparison
+  (shared semantics, differences, and deferred capabilities).
 ## M4.10 — Sidebar todos
 
 - The sidebar now shows the session task list between Context and Modified files.

@@ -8,6 +8,7 @@ import type { TuiOptions } from "@sapiens/tui";
 import { CliUsageError, parseCliArgs } from "../src/args";
 import { attachJsonRenderer } from "../src/json";
 import { runCli, type CliIO } from "../src/main";
+import { attachPlainRenderer } from "../src/render";
 
 const tempDirs: string[] = [];
 
@@ -271,6 +272,42 @@ describe("JSON renderer", () => {
     ]);
     expect(lines[1]).toMatchObject({ name: "read", input: { path: "a.ts" } });
     expect(lines[4]).toMatchObject({ stopReason: "model", usage: { totalTokens: 12 } });
+  });
+});
+
+describe("plain renderer", () => {
+  test("prints permission request and result lines", () => {
+    const events = new EventBus<AgentEvents>();
+    let stderr = "";
+    const renderer = attachPlainRenderer(events, {
+      stdout: { write: () => undefined, isTTY: false },
+      stderr: {
+        write: (chunk: string) => {
+          stderr += chunk;
+        },
+        isTTY: false,
+      },
+    });
+
+    events.emit("permission.request", {
+      id: "per_1",
+      tool: "bash",
+      action: "shell",
+      resources: ["rm -rf build"],
+      save: ["rm *"],
+    });
+    events.emit("permission.result", {
+      id: "per_1",
+      tool: "bash",
+      action: "shell",
+      resources: ["rm -rf build"],
+      approval: "reject",
+      approved: false,
+    });
+
+    expect(stderr).toContain("[permission] bash shell rm -rf build");
+    expect(stderr).toContain("[permission] bash shell denied (reject) rm -rf build");
+    renderer.finish({ text: "", steps: 0, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, cachedInputTokens: 0, reasoningTokens: 0 }, stopReason: "model" });
   });
 });
 

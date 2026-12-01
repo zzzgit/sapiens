@@ -4,14 +4,21 @@ import {
   FileSessionStore,
   PermissionEngine,
   generateSessionTitle,
+  readSessionApprovals,
   readSessionTitle,
   runAgent,
   type AgentMessage,
   type AgentResponseMessage,
 } from "@sapiens/core";
 import { createLanguageModel, type ModelInfo } from "@sapiens/providers";
-import { createToolRegistry, selectTools, type Sandbox } from "@sapiens/tools";
-import type { TuiController, TuiModelSummary, TuiTurnRequest, TuiTurnResult } from "@sapiens/tui";
+import { createToolRegistry, selectTools } from "@sapiens/tools";
+import type {
+  TuiController,
+  TuiModelSummary,
+  TuiPermissionChoice,
+  TuiTurnRequest,
+  TuiTurnResult,
+} from "@sapiens/tui";
 import {
   buildSapiensResumeArgv,
   createHerdrReporter,
@@ -26,7 +33,6 @@ export interface InteractiveSessionOptions {
   sessionId?: string;
   messages?: readonly AgentMessage[];
   version?: string;
-  sandbox?: Sandbox;
 }
 
 function gitBranch(cwd: string): string | undefined {
@@ -61,10 +67,9 @@ export class InteractiveSession implements TuiController {
   private readonly modelInfo: ModelInfo;
   private readonly languageModel: ReturnType<typeof createLanguageModel>;
   private readonly tools: ReturnType<typeof createToolRegistry>;
-  private readonly store: FileSessionStore;
-  private readonly permissions: PermissionEngine;
-  private readonly sandbox: Sandbox | undefined;
-  private readonly herdr: HerdrReporter;
+  private store: FileSessionStore;
+  private permissions: PermissionEngine;
+  private herdr: HerdrReporter;
   private messages: AgentMessage[];
 
   constructor(options: InteractiveSessionOptions) {
@@ -72,7 +77,8 @@ export class InteractiveSession implements TuiController {
     this.modelInfo = options.modelInfo;
     this.model = modelSummary(options.modelInfo);
     this.cwd = options.cwd;
-    this.sandbox = options.sandbox;
+    this.env = options.env;
+    this.version = options.version;
     this.tools = createToolRegistry(selectTools(options.config.tools));
     this.store = new FileSessionStore({
       ...(options.sessionId !== undefined ? { id: options.sessionId } : {}),
@@ -92,6 +98,8 @@ export class InteractiveSession implements TuiController {
     this.permissions = new PermissionEngine({
       rules: options.config.permissions,
       cwd: options.cwd,
+      sessionGrants: readSessionApprovals(this.sessionId, { env: options.env }),
+      onGrant: (rule) => this.store.appendApproval(rule),
       onAudit: (audit) => this.store.appendAudit(audit),
     });
     const branch = gitBranch(options.cwd);
@@ -112,11 +120,15 @@ export class InteractiveSession implements TuiController {
     this.herdr.report("idle");
   }
 
+  replyPermission(id: string, choice: TuiPermissionChoice, message?: string): void {
+    this.permissions.reply(id, choice, message);
+  }
+
   async turn(request: TuiTurnRequest): Promise<TuiTurnResult> {
     this.herdr.report("working");
     const stopBlocked = request.events.on("permission.request", (event) => {
       this.herdr.report("blocked", {
-        message: `Needs approval: ${event.tool} ${event.action} ${event.resource}`,
+        message: `Needs approval: ${event.tool} ${event.action} ${event.resources.join(" ")}`,
       });
     });
     const stopWorking = request.events.on("permission.result", () => {
@@ -133,6 +145,7 @@ export class InteractiveSession implements TuiController {
 
   /** Releases Sapiens from the Herdr pane after the TUI exits. */
   async shutdown(): Promise<void> {
+    this.permissions.close();
     this.herdr.release();
     await this.herdr.flush();
   }
@@ -160,8 +173,7 @@ export class InteractiveSession implements TuiController {
       signal: request.signal,
       events: request.events,
       permissions: this.permissions,
-      ...(request.approve !== undefined ? { approve: request.approve } : {}),
-      ...(this.sandbox !== undefined ? { sandbox: this.sandbox } : {}),
+      interactive: true,
     });
 
     if (result.context !== undefined) {

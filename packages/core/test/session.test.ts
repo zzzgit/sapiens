@@ -6,6 +6,7 @@ import {
   FileSessionStore,
   latestSessionId,
   listSessionIds,
+  readSessionApprovals,
   readSessionMessages,
   readSessionRecords,
   readSessionTitle,
@@ -56,8 +57,8 @@ describe("FileSessionStore", () => {
     store.appendAudit({
       at: "now",
       tool: "bash",
-      action: "bash",
-      resource: "ls",
+      action: "shell",
+      resources: ["ls"],
       decision: "allow",
       approvedBy: "rule",
       reason: "rule",
@@ -74,6 +75,27 @@ describe("FileSessionStore", () => {
     ]);
     expect(readSessionMessages("session1", options)).toEqual([
       { role: "user", content: "hello" },
+    ]);
+  });
+
+  test("persists and deduplicates approvals", () => {
+    const options = location(makeTempDir());
+    const store = new FileSessionStore({
+      ...options,
+      id: "approved",
+      cwd: "/work",
+      model: "m",
+      provider: "mock",
+    });
+
+    const rule = { action: "edit", resource: "/tmp/project/*", effect: "allow" as const };
+    store.appendApproval(rule);
+    store.appendApproval(rule);
+    store.appendApproval({ action: "webfetch", resource: "https://example.com/*", effect: "allow" });
+
+    expect(readSessionApprovals("approved", options)).toEqual([
+      rule,
+      { action: "webfetch", resource: "https://example.com/*", effect: "allow" },
     ]);
   });
 

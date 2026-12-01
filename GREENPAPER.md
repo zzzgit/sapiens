@@ -27,9 +27,9 @@ as settled.** All rows below are currently Confirmed.
 | Large output | Cards + modal pager | Confirmed |
 | TUI prefs | Separate `~/.config/sapiens/tui.json` | Confirmed |
 | Themes | Built-in light/dark + `auto` | Confirmed |
-| Default permissions | OpenAI Codex "Ask for approval" posture | Confirmed |
+| Default permissions | opencode-style base allow `*`; `.env` reads and external paths ask | Changed |
 | Auto mode | opencode semantics; `deny` always wins | Confirmed |
-| Grant scope | `once` / `session` only | Confirmed |
+| Grant scope | `once` / `always`; persisted per session JSONL | Changed |
 | Prompt reject | Rejects the current + other pending requests | Confirmed |
 | Loop budget | 25 steps, then pause and ask | Confirmed |
 | Tool concurrency | Parallel reads, serialized mutations | Confirmed |
@@ -63,7 +63,7 @@ as settled.** All rows below are currently Confirmed.
 | Snapshot format | JSONL event parts (opencode-like) | Confirmed |
 | Mini mode | Post-v1 `sapiens mini`; split-footer main screen with commit-on-complete | Confirmed |
 | Pager keys | Reuse transcript keymap | Confirmed |
-| Sandbox timing | M4.5, before extensibility | Confirmed |
+| Sandbox timing | Landed M4.5, then removed; reintroduction post-v1 | Changed |
 | TUI readability | M4.6: dedupe assistant heading, OpenCode indentation, panel tool cards, right sidebar | Confirmed |
 | Ops | Logging, tracing, test strategy | Confirmed |
 | Roadmap | M0–M6 | Confirmed |
@@ -198,13 +198,13 @@ stop.
 
 | Tool       | Purpose                                   | Side effects | Permission |
 | ---------- | ----------------------------------------- | ------------ | ---------- |
-| `read`     | Read file with line numbers, offset/limit | no           | allow      |
+| `read`     | Read file with line numbers, offset/limit | no           | allow (`.env` asks; external asks) |
 | `glob`     | Find files by pattern                     | no           | allow      |
 | `grep`     | Ripgrep content search                    | no           | allow      |
-| `bash`     | Run a shell command                       | yes          | allow in workspace, ask out (§13) |
+| `bash`     | Run a shell command                       | yes          | allow by default; gate with rules (§13) |
 | `write`    | Create/overwrite a file                   | yes          | allow in workspace, ask out |
 | `edit`     | Exact-string replace in a file            | yes          | allow in workspace, ask out |
-| `webfetch` | Fetch a URL as markdown                   | network      | ask        |
+| `webfetch` | Fetch a URL as markdown                   | network      | allow by default; gate with rules |
 | `todo`     | Track session tasks                       | session      | allow      |
 
 Each tool: name, description, zod input schema, `execute`, and metadata
@@ -266,18 +266,33 @@ Schema (zod) sketch:
   "permissions": [
     { "action": "*", "resource": "*", "effect": "allow" },
     { "action": "read", "resource": "*.env", "effect": "ask" },
-    { "action": "external_directory", "resource": "*", "effect": "ask" },
-    { "action": "webfetch", "resource": "*", "effect": "ask" },
-    { "action": "bash", "resource": "git push --force *", "effect": "deny" }
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "external_directory", "resource": "~/scratch/*", "effect": "ask" },
+    { "action": "shell", "resource": "git push --force *", "effect": "deny" }
   ],
+  "policies": [{ "action": "shell", "resource": "sudo *", "effect": "deny" }],
   "limits": { "maxSteps": 25, "maxTokens": 200000 },
   "tools": { "webfetch": true }
 }
 ```
 
 `permissions` is an ordered rule list: **last matching rule wins**, and with no
-match the engine asks. Defaults, global config, project config, and agent config
-are appended in that order. Invalid config fails fast with a readable error.
+match the engine asks. Both `action` and `resource` accept `*` (any characters,
+including `/`) and `?` (one character); a trailing ` *` also matches the
+argument-less form, and path-action patterns expand `~`, `~/`, `$HOME`, and
+`$HOME/`. Path actions (`read`, `edit`, `external_directory`) match
+case-insensitively on macOS and Windows. Defaults, global config, project config,
+env (`SAPIENS_PERMISSIONS`), and CLI flags are appended as `override` layers in
+that order. Defaults include an `external_directory` `ask` rule after the
+catch-all allow, so a `read`/`edit` path outside `cwd` asks; the `~/scratch/*`
+entry narrows that to one subtree and is the place to set `allow` or `deny`.
+`policies` is an ordered `allow`/`deny` list layered the same way; a no-op
+`PolicyEngine` seam exists but nothing enforces it yet. Invalid config fails
+fast with a readable error.
+
+Session grants are a separate `fallback` policy: tool-supplied `save` patterns
+settle an `ask` but never override an `allow` or `deny`. Grants persist as
+`approval` records in the session JSONL and reload when the session reopens.
 
 **UI state is separate.** Ephemeral TUI preferences (theme, reduced motion, mouse)
 live in `~/.config/sapiens/tui.json`, not the behavior config, so interactive
@@ -486,33 +501,20 @@ and fenced code render; fences do not show raw backticks; code is highlighted
 when a parser is available; streaming is incremental; `bun test` and
 `bun run typecheck` pass without network access.
 
-### 11.8 Sandbox Seam (M4.5)
+### 11.8 Sandbox Seam (M4.5, removed)
 
-Landed as **M4.5**. Bash runs under an OS sandbox when a backend is available;
-the seam keeps later container backends additive.
+Landed as **M4.5** and then removed. The OS sandbox experiment (Seatbelt /
+bubblewrap behind a `Sandbox` seam, `sandbox.mode`/`network` config, and the
+`bash` wrapper) was deleted in favor of the rule engine plus approvals. There is
+no `Sandbox` type, `ToolContext.sandbox`, `AgentRunOptions.sandbox`, or
+`sandbox` config today; `bash` runs directly with the inherited environment.
+Reintroducing OS confinement later is an additive change behind the tool
+context, but nothing currently depends on the old seam. See
+[`PERMISSIONS.md`](PERMISSIONS.md) for the containment that remains.
 
-- **Seam**: `createSandbox({ workspace, mode, network })` in `@sapiens/tools`
-  returns a `Sandbox` with `backend`, `active`, and `wrap(command)`. Tools
-  receive it through `ToolContext.sandbox`; the agent forwards
-  `AgentRunOptions.sandbox`. Only the `bash` tool spawns arbitrary processes, so
-  it is the only consumer today.
-- **Backends**: Seatbelt (`sandbox-exec` on macOS) and bubblewrap (`bwrap` on
-  Linux); otherwise `none`. The profile allows reads by default, denies all
-  file writes, then allows writes under the workspace realpath, temp dirs, and
-  device sinks (`/dev/null`, stdio, `/dev/fd`). `network: false` adds a network
-  deny; it defaults to allowed so existing commands keep working.
-- **Modes**: `sandbox.mode` is `auto` (default; fall back to none), `off`, or
-  `required` (fail closed when no backend exists).
-- **Config**: `sandbox: { mode, network }` layers like other settings; resolved
-  defaults are `{ mode: "auto", network: true }`. The CLI creates one sandbox
-  per session and logs the backend under `--debug`.
-- **Scope**: the write/edit tools still rely on the realpath guard and rule
-  engine; the OS sandbox is the real containment for spawned bash processes.
-  Container backends remain additive behind the same seam.
-
-**Acceptance:** writes inside the workspace succeed and writes outside it fail
-under Seatbelt; profile/backend selection and config merging are unit-tested;
-`bun test` and `bun run typecheck` pass.
+**Acceptance (historical):** profile/backend selection and config merging were
+unit-tested before removal; `bun test` and `bun run typecheck` pass without the
+seam.
 
 ### 11.9 TUI Readability (M4.6)
 
@@ -559,65 +561,84 @@ diagnostics. Deferred to v2: `task`/subagents and `patch`.
 
 ## 13. Security & Permissions
 
-**Default posture (mimics OpenAI Codex "Ask for approval").** The workspace is
-the sandbox boundary: reads are allowed broadly (except sensitive files), and
-reads/edits/commands **inside the workspace are auto-allowed**; the agent
-**asks before editing outside the workspace or using the internet**. Because v1
-has no OS sandbox, we emulate `workspace-write` with a realpath guard and the
-rule engine only. This is weaker than a real sandbox, which raises the priority
-of the OS sandbox milestone.
+See [`PERMISSIONS.md`](PERMISSIONS.md) for the engine and policy layer reference.
+
+**Default posture (mimics opencode).** The base rule allows everything
+(`*` on `*`), so reads, writes, commands, and `webfetch` are auto-allowed by
+default. Two cases still ask: `.env` reads (default `read *.env` rules) and any
+`read`/`edit` path outside `cwd` (a default `external_directory` ask rule
+overrides the catch-all allow). There is no OS sandbox; containment is the rule
+engine and approvals only.
 
 **Rule model (mimics opencode).** Ordered `{ action, resource, effect }` rules;
-**last matching rule wins**; no match means **ask**. Wildcards: `*` (any chars,
-including `/`) and `?` (one char); paths are normalized and matched whole.
-Multi-resource operations (e.g. a patch touching several files): any `deny`
-denies; otherwise any `ask` asks; otherwise allow. Sources are appended:
-defaults → global → project → agent. Unlike opencode, `external_directory` gates
-**mutations** (edits and the shell cwd) only; external **reads** stay allowed to
-match Codex's read-anywhere sandbox.
+**last matching rule wins**; no match means **ask**. Both `action` and
+`resource` accept `*` (any chars, including `/`) and `?` (one char); a trailing
+` *` also matches the resource without arguments. Path actions match
+case-insensitively on macOS and Windows, and paths are normalized and matched
+whole; path-action patterns expand `~`, `~/`, `$HOME`, and `$HOME/`.
+Multi-resource operations: any `deny` denies; otherwise any `ask` asks;
+otherwise allow. Sources are appended as `override` layers: defaults → global →
+project → env → flags, for both `permissions` and `policies`. Like opencode,
+`external_directory` gates both reads and edits that resolve outside `cwd`.
 
-- **Actions**: `read`, `edit`, `bash`, `glob`, `grep`, `webfetch`, `todo`,
-  `external_directory` (and `task` when subagents land).
+- **Actions** are plain strings: the agent emits `read`, `edit`, `shell`,
+  `glob`, `grep`, `webfetch`, `todo`, `external_directory` (`bash` → `shell`,
+  `write` → `edit`; and `task` when subagents land).
 
 **Auto mode (`--yes`) mimics opencode.** It auto-approves `ask` decisions but
 **never overrides `deny`**; configured denies stay enforced in non-interactive
 runs. No silent "skip everything" flag in v1.
 
-**Approvals.** The TUI offers `once` / `always (session)` / `reject`; `reject`
-also rejects other pending requests in the session. Persistence is
-session-scoped only (project-durable grants are deferred). Non-interactive
-without `--yes` fails closed with a distinct exit code.
+**Approvals.** The TUI offers `once` / `always` / `reject` and answers by
+request id through the controller; the engine owns the pending registry
+(`ask` / `reply` / `listPending` / `rejectPending` / `close`). `reject` rejects
+every pending request; `reply`/`rejectPending` may carry a `message` that the
+agent surfaces as a tool error. `always` stores the request's tool-supplied
+`save` patterns as session grants and releases pending requests the new grants
+now allow. Grants are persisted as `approval` records in the session JSONL and
+reloaded when the session reopens; `/new` starts without them (project-durable
+grants are still deferred). Abort and session close reject every pending
+request. Non-interactive without `--yes` fails closed and exits nonzero when
+anything is denied.
 
-**Path guard.** Resolve `realpath`, block symlink escape, confine writes to
-workspace roots; out-of-workspace edits ask. Sensitive paths (`.env`, `*.pem`,
-`id_*`, `.ssh`, `.aws/credentials`, `.npmrc`, `.netrc`, `.git/` writes) **ask —
-including reads, even inside the workspace** (decision).
+**Path guard.** `isPathWithin` canonicalizes with `realpath`, so symlink escapes
+count as external. `read`/`edit` paths outside `cwd` ask via
+`external_directory`. Sensitive-file handling is rule-based, not hard-coded in
+the engine: `.env` reads ask by default (`.env.example` is allowed), users can
+add more; the `grep` tool still skips sensitive files while searching.
 
 **Bash policy (approvals only).** No extra built-in deny list: commands are
-gated solely by the rule engine and approvals, per decision. Best-effort parse
-with `shell-quote`/`bash-parser` is still used to derive resources for matching
-and audit; unparseable commands fall back to the whole-command resource. Always
-kill the process group on timeout/abort, cap output, and redact secrets. Users
-who want a hard guard should add deny rules (e.g. `rm -rf *`, `sudo *`) — ship a
-commented example.
+gated solely by the rule engine and approvals, per decision. A quote-aware
+best-effort split derives one resource per top-level command for matching and
+audit: it splits on `;`, newlines, `&&`, `||`, `|`, and background `&`, keeps
+quoted separators literal, preserves redirections (`2>&1`, `&>`), surfaces
+commands inside `$(...)`/backticks as extra resources, ignores `#` comments, and
+treats heredoc bodies as opaque. Commands with no split use the whole command.
+Always kill the process group on timeout/abort, cap output, and redact secrets.
+Users who want a hard guard should add deny rules (e.g. `rm -rf *`, `sudo *`) —
+ship a commented example.
 
 **Secrets.** Never log API keys; redact known secret values from tool output and
 events; don't store keys in project config; config files are `0600`.
 
-**Network.** `webfetch` asks; block loopback/private/link-local addresses
-(SSRF), strip credentials, cap size/time, re-check redirects, and label fetched
-content as untrusted data to reduce prompt injection.
+**Network.** `webfetch` is allowed by default under the base `*` rule; add an
+`ask`/`deny` rule to gate it. Block loopback/private/link-local addresses (SSRF),
+strip credentials, cap size/time, re-check redirects, and label fetched content
+as untrusted data to reduce prompt injection.
 
-**Audit.** Every invocation logs tool, redacted args, decision, approver,
-duration, exit code, and output hash to the session JSONL and trace.
+**Audit.** Every invocation logs tool, resources, decision, approver, reason,
+matched rule, source, and metadata to the session JSONL and trace; redact known
+secrets before persisting. The engine emits `permission.request` /
+`permission.result` through an injected sink so the TUI, CLI renderers, and
+Herdr stay in sync with the registry.
 
-**Sandbox (M4.5).** A `Sandbox` seam confines spawned bash processes so
-`workspace-write` becomes an OS guarantee: Seatbelt on macOS, bubblewrap on
-Linux, and a no-op backend where neither is available. Approvals still gate
-bash; the OS sandbox is the primary real containment. Write/edit tools keep the
-realpath guard, and container backends can plug into the same seam.
+**Sandbox.** Removed. The M4.5 `Sandbox` seam (Seatbelt/bubblewrap, `sandbox`
+config, `ToolContext.sandbox`) was deleted; `bash` now spawns directly. The rule
+engine and approvals are the only containment, so a future OS sandbox would be
+an additive change behind the tool context.
 
-**Timing (confirmed):** the OS sandbox landed as **M4.5**, before extensibility.
+**Timing (updated):** the OS sandbox landed as **M4.5** and was later removed;
+reintroducing it is post-v1.
 
 ## 14. Observability
 
@@ -656,8 +677,9 @@ v1 ships **M0–M4.4**; M4.5 and later are post-v1.
 - **M4.4 — TUI markdown**: render assistant output as streaming markdown with
   syntax-highlighted code fences, themed syntax styles, and a plain-text
   fallback.
-- **M4.5 — Sandbox**: OS-level confinement (Seatbelt / bubblewrap-landlock /
-  container) behind the `Sandbox` seam.
+- **M4.5 — Sandbox (removed)**: OS-level confinement (Seatbelt /
+  bubblewrap-landlock / container) behind a `Sandbox` seam; landed, then removed
+  in favor of the rule engine. Reintroduction is post-v1.
 - **M4.6 — TUI readability**: one assistant heading per turn, OpenCode-style
   transcript indentation, panel-backed user and tool cards, and a responsive
   right sidebar.

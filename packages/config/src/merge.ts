@@ -1,13 +1,12 @@
 import {
   DEFAULT_MAX_STEPS,
-  DEFAULT_SANDBOX,
   type PermissionRule,
+  type PolicyStatement,
   type ProviderEntry,
   type RawConfig,
   type RawLimits,
   type ReasoningEffort,
   type ResolvedLimits,
-  type ResolvedSandbox,
   type SapiensConfig,
 } from "./schema";
 
@@ -52,21 +51,14 @@ function mergeLimits(previous: ResolvedLimits, next: RawLimits): ResolvedLimits 
   };
 }
 
-function mergeSandbox(previous: ResolvedSandbox, next: Partial<ResolvedSandbox>): ResolvedSandbox {
-  return {
-    mode: next.mode ?? previous.mode,
-    network: next.network ?? previous.network,
-  };
-}
-
 export function resolveConfigLayers(layers: readonly RawConfig[]): SapiensConfig {
   let model: string | undefined;
   let reasoning: ReasoningEffort | undefined;
   let provider: Record<string, ProviderEntry> = {};
   let permissions: PermissionRule[] = [];
+  let policies: PolicyStatement[] = [];
   let limits: ResolvedLimits = { maxSteps: DEFAULT_MAX_STEPS };
   let tools: Record<string, boolean> = {};
-  let sandbox: ResolvedSandbox = { ...DEFAULT_SANDBOX };
 
   for (const layer of layers) {
     if (layer.model !== undefined) {
@@ -81,18 +73,18 @@ export function resolveConfigLayers(layers: readonly RawConfig[]): SapiensConfig
     if (layer.permissions !== undefined) {
       permissions = permissions.concat(layer.permissions);
     }
+    if (layer.policies !== undefined) {
+      policies = policies.concat(layer.policies);
+    }
     if (layer.limits !== undefined) {
       limits = mergeLimits(limits, layer.limits);
     }
     if (layer.tools !== undefined) {
       tools = { ...tools, ...layer.tools };
     }
-    if (layer.sandbox !== undefined) {
-      sandbox = mergeSandbox(sandbox, layer.sandbox);
-    }
   }
 
-  const config: SapiensConfig = { provider, permissions, limits, tools, sandbox };
+  const config: SapiensConfig = { provider, permissions, policies, limits, tools };
   if (model !== undefined) {
     config.model = model;
   }

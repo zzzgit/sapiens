@@ -1,4 +1,4 @@
-export { DOOM_LOOP_THRESHOLD, runAgent } from "./agent";
+export { DOOM_LOOP_THRESHOLD, runAgent, splitShellCommands } from "./agent";
 export {
   COMPACTION_SYSTEM_PROMPT,
   COMPACTION_THRESHOLD_RATIO,
@@ -24,17 +24,37 @@ export { formatCost, formatTokens, formatUsageMeter, usageCost } from "./cost";
 export { EventBus, type AgentEvents, type EventListener } from "./events";
 export {
   PermissionEngine,
+  evaluatePermissionPolicy,
+  evaluatePermissionPolicyAll,
   evaluatePermissionRules,
+  hasPermissionDeny,
   isPathWithin,
+  isPermissionActionDenied,
+  matchesPermissionAction,
   matchesPermissionResource,
-  type PermissionApprovalChoice,
-  type PermissionApprover,
+  pathActionIgnoresCase,
+  permissionPolicyFallback,
+  permissionPolicyFromRules,
+  permissionPolicyOverride,
+  reachablePermissionEffects,
+  relevantPermissionRules,
+  type PendingPermissionRequest,
+  type PermissionAskResult,
   type PermissionAudit,
   type PermissionEngineOptions,
   type PermissionOutcome,
+  type PermissionPolicy,
   type PermissionReason,
+  type PermissionReply,
+  type PermissionReplyResult,
   type PermissionRequest,
 } from "./permissions";
+export {
+  createNoopPolicyEngine,
+  NOOP_POLICY_ENGINE,
+  type PolicyDecision,
+  type PolicyEngine,
+} from "./policies";
 export { buildSystemPrompt, type SystemPromptOptions } from "./prompt";
 export {
   generateSessionTitle,
@@ -48,6 +68,7 @@ export {
   generateSessionId,
   latestSessionId,
   listSessionIds,
+  readSessionApprovals,
   readSessionMessages,
   readSessionRecords,
   readSessionTitle,

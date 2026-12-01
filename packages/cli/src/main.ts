@@ -13,12 +13,13 @@ import {
   type ModelRegistry,
   type ProviderName,
 } from "@sapiens/providers";
-import { createSandbox, createToolRegistry, describeSandbox, selectTools } from "@sapiens/tools";
+import { createToolRegistry, selectTools } from "@sapiens/tools";
 import {
   EventBus,
   FileSessionStore,
   PermissionEngine,
   latestSessionId,
+  readSessionApprovals,
   readSessionMessages,
   runAgent,
   type AgentEvents,
@@ -145,14 +146,6 @@ function resolveSessionId(options: CliOptions, io: CliIO): string | undefined {
   return undefined;
 }
 
-function createSessionSandbox(config: SapiensConfig, cwd: string) {
-  return createSandbox({
-    workspace: cwd,
-    mode: config.sandbox.mode,
-    network: config.sandbox.network,
-  });
-}
-
 function openSession(options: CliOptions, io: CliIO, modelInfo: ModelInfo): FileSessionStore {
   const id = resolveSessionId(options, io);
   return new FileSessionStore({
@@ -189,16 +182,23 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
 
   const model = createLanguageModel(modelInfo, { config, env: io.env });
   const tools = createToolRegistry(selectTools(config.tools));
-  const sandbox = createSessionSandbox(config, options.cwd);
   const session = openSession(options, io, modelInfo);
   const history = loadHistory(io, session.id);
   const permissions = new PermissionEngine({
     rules: config.permissions,
     cwd: options.cwd,
     autoApprove: options.yes,
+    sessionGrants: readSessionApprovals(session.id, { env: io.env }),
+    onGrant: (rule) => session.appendApproval(rule),
     onAudit: (audit) => session.appendAudit(audit),
   });
   const events = new EventBus<AgentEvents>();
+  let permissionDenied = false;
+  events.on("permission.result", (event) => {
+    if (!event.approved) {
+      permissionDenied = true;
+    }
+  });
   const jsonRenderer =
     options.json === true ? attachJsonRenderer(events, io.stdout) : undefined;
   const renderer =
@@ -222,7 +222,6 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
     signal: io.signal,
     events,
     permissions,
-    sandbox,
   });
 
   if (result.context !== undefined) {
@@ -241,14 +240,13 @@ async function executeRun(options: CliOptions, io: CliIO): Promise<number> {
   renderer?.finish(result);
   jsonRenderer?.close();
   if (options.debug === true) {
-    io.stderr.write(`[debug] sandbox: ${describeSandbox(sandbox)}\n`);
     io.stderr.write(`[debug] session: ${session.id} (${session.filePath})\n`);
     io.stderr.write(
       `[debug] usage: ${result.usage.inputTokens} in / ${result.usage.outputTokens} out / ${result.usage.totalTokens} total\n`,
     );
   }
 
-  return result.stopReason === "model" ? 0 : 1;
+  return result.stopReason === "model" && !permissionDenied ? 0 : 1;
 }
 
 async function defaultLaunchTui(options: TuiOptions): Promise<void> {
@@ -273,10 +271,6 @@ async function executeTui(options: CliOptions, io: CliIO): Promise<number> {
 
   const sessionId = resolveSessionId(options, io);
   const history = sessionId !== undefined ? loadHistory(io, sessionId) : [];
-  const sandbox = createSessionSandbox(config, options.cwd);
-  if (options.debug === true) {
-    io.stderr.write(`[debug] sandbox: ${describeSandbox(sandbox)}\n`);
-  }
   const session = new InteractiveSession({
     config,
     modelInfo,
@@ -285,7 +279,6 @@ async function executeTui(options: CliOptions, io: CliIO): Promise<number> {
     version: CLI_VERSION,
     ...(sessionId !== undefined ? { sessionId } : {}),
     messages: history,
-    sandbox,
   });
   const launch = io.launchTui ?? defaultLaunchTui;
   try {

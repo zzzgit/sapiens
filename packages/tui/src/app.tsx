@@ -3,6 +3,7 @@ import {
   ErrorBoundary,
   Index,
   Match,
+  Show,
   Switch,
   createMemo,
   createSignal,
@@ -36,6 +37,7 @@ import {
   type ModifiedFile,
 } from "./modified-files";
 import { copySelection } from "./selection";
+import { PermissionPrompt } from "./permission";
 import {
   appendError,
   appendNotice,
@@ -64,7 +66,7 @@ const KEY_BINDINGS: KeyBinding[] = [
 ];
 
 const HELP =
-  "Commands: /help · /clear · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: y once · a always (session) · n reject.";
+  "Commands: /help · /clear · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
 
 const TRANSCRIPT_PADDING_X = 2;
 const BODY_INDENT = 3;
@@ -104,8 +106,8 @@ function modelName(model: TuiModelSummary): string {
 }
 
 interface PendingApproval {
+  id: string;
   request: TuiPermissionRequest;
-  resolve: (choice: TuiPermissionChoice) => void;
 }
 
 export interface AppProps {
@@ -150,42 +152,45 @@ export function App(props: AppProps): JSX.Element {
     }
   }
 
-  function requestApproval(request: TuiPermissionRequest): Promise<TuiPermissionChoice> {
-    return new Promise((resolve) => {
-      approvalQueue.push({ request, resolve });
-      pumpApprovals();
-    });
-  }
-
-  function resolveApproval(choice: TuiPermissionChoice): void {
-    if (choice === "reject") {
-      rejectPendingApprovals();
-      setStatus("working…");
+  function enqueueApproval(id: string, request: TuiPermissionRequest): void {
+    if (pendingApproval()?.id === id || approvalQueue.some((pending) => pending.id === id)) {
       return;
     }
+    approvalQueue.push({ id, request });
+    pumpApprovals();
+  }
+
+  function removeApproval(id: string): void {
+    const index = approvalQueue.findIndex((pending) => pending.id === id);
+    if (index !== -1) {
+      approvalQueue.splice(index, 1);
+    }
+    if (pendingApproval()?.id === id) {
+      setPendingApproval(undefined);
+      pumpApprovals();
+      if (pendingApproval() === undefined) {
+        setStatus("working…");
+      }
+    }
+  }
+
+  function resolveApproval(choice: TuiPermissionChoice, message?: string): void {
     const pending = pendingApproval();
     if (pending === undefined) {
       return;
     }
+    props.controller.replyPermission?.(pending.id, choice, message);
     setPendingApproval(undefined);
-    pending.resolve(choice);
     setStatus("working…");
     pumpApprovals();
   }
 
-  function rejectPendingApprovals(): void {
-    while (approvalQueue.length > 0) {
-      approvalQueue.shift()!.resolve("reject");
-    }
-    const pending = pendingApproval();
-    if (pending !== undefined) {
-      setPendingApproval(undefined);
-      pending.resolve("reject");
-    }
+  function clearApprovals(): void {
+    approvalQueue.length = 0;
+    setPendingApproval(undefined);
   }
 
   function abortTurn(): void {
-    rejectPendingApprovals();
     abortController?.abort();
     setStatus("aborting…");
   }
@@ -223,7 +228,7 @@ export function App(props: AppProps): JSX.Element {
   function requestQuit(): void {
     if (busy()) {
       quitWhenIdle = true;
-      rejectPendingApprovals();
+      clearApprovals();
       abortController?.abort();
       setStatus("finishing…");
       return;
@@ -276,16 +281,6 @@ export function App(props: AppProps): JSX.Element {
       return;
     }
     if (pendingApproval() !== undefined) {
-      key.preventDefault();
-      if (key.ctrl && key.name === "c") {
-        abortTurn();
-      } else if (key.name === "y") {
-        resolveApproval("once");
-      } else if (key.name === "a") {
-        resolveApproval("session");
-      } else if (key.name === "n" || key.name === "escape") {
-        resolveApproval("reject");
-      }
       return;
     }
     if (key.ctrl && key.name === "c") {
@@ -336,6 +331,17 @@ export function App(props: AppProps): JSX.Element {
     events.on("error", (event) => update({ type: "error", ...event }));
     events.on("step.start", (event) => update({ type: "step.start", ...event }));
     events.on("step.finish", (event) => update({ type: "step.finish", ...event }));
+    events.on("permission.request", (event) => {
+      enqueueApproval(event.id, {
+        tool: event.tool,
+        action: event.action,
+        resources: event.resources,
+        ...(event.save !== undefined ? { save: event.save } : {}),
+      });
+    });
+    events.on("permission.result", (event) => {
+      removeApproval(event.id);
+    });
     events.on("compaction", (event) => {
       if (event.error !== undefined) {
         update({ type: "notice", message: `[context] compaction failed: ${event.error}` });
@@ -362,7 +368,6 @@ export function App(props: AppProps): JSX.Element {
         prompt: text,
         events,
         signal: controller.signal,
-        approve: requestApproval,
       });
       if (result.title !== undefined) {
         setTitle(result.title);
@@ -392,7 +397,7 @@ export function App(props: AppProps): JSX.Element {
       const message = error instanceof Error ? error.message : String(error);
       setState((current) => appendError(current, message));
     } finally {
-      rejectPendingApprovals();
+      clearApprovals();
       abortController = undefined;
       setBusy(false);
       setStatus("ready");
@@ -489,29 +494,16 @@ export function App(props: AppProps): JSX.Element {
           </box>
         )}
 
-        {pendingApproval() !== undefined ? (
-          <box
-            flexDirection="column"
-            flexShrink={0}
-            marginX={TRANSCRIPT_PADDING_X}
-            marginBottom={1}
-            paddingX={1}
-            backgroundColor={props.theme.panel}
-            border
-            borderStyle="rounded"
-            borderColor={props.theme.warn}
-            title=" permission required "
-            titleColor={props.theme.warn}
-          >
-            <text fg={props.theme.fg} wrapMode="word">
-              {pendingApproval()!.request.tool} · {pendingApproval()!.request.action}
-            </text>
-            <text fg={props.theme.muted} wrapMode="word">
-              {pendingApproval()!.request.resource}
-            </text>
-            <text fg={props.theme.muted}>y approve once · a always (session) · n/esc reject</text>
-          </box>
-        ) : null}
+        <Show when={pendingApproval()} keyed>
+          {(pending: PendingApproval) => (
+            <PermissionPrompt
+              request={pending.request}
+              theme={props.theme}
+              onSelect={(choice) => resolveApproval(choice)}
+              onAbort={abortTurn}
+            />
+          )}
+        </Show>
 
         <box
           flexDirection="column"
