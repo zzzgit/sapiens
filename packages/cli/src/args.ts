@@ -1,7 +1,8 @@
 import { parseArgs } from "node:util";
 import { resolve } from "node:path";
+import pkg from "../package.json" with { type: "json" };
 
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = pkg.version;
 
 export const HELP_TEXT = `sapiens — a terminal coding agent
 
