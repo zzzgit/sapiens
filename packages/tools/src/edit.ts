@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { z } from "zod";
+import { withFileLock } from "./file-lock";
 import { assertNotAborted, relativeDisplayPath, resolveToolPath } from "./paths";
 import type { ToolDefinition } from "./types";
 
@@ -43,30 +44,32 @@ export const editTool: ToolDefinition = {
     const absolutePath = resolveToolPath(context.cwd, input.path);
     const display = relativeDisplayPath(context.cwd, absolutePath);
 
-    assertNotAborted(context.signal);
-    const buffer = await readFile(absolutePath);
-    if (buffer.includes(0)) {
-      return `Error: "${display}" appears to be a binary file.`;
-    }
+    return withFileLock(absolutePath, async () => {
+      assertNotAborted(context.signal);
+      const buffer = await readFile(absolutePath);
+      if (buffer.includes(0)) {
+        return `Error: "${display}" appears to be a binary file.`;
+      }
 
-    const text = buffer.toString("utf8");
-    const count = countOccurrences(text, input.oldString);
-    if (count === 0) {
-      return `Error: oldString was not found in "${display}".`;
-    }
-    if (count > 1 && input.replaceAll !== true) {
-      return `Error: oldString appears ${count} times in "${display}". Provide more context or set replaceAll: true.`;
-    }
+      const text = buffer.toString("utf8");
+      const count = countOccurrences(text, input.oldString);
+      if (count === 0) {
+        return `Error: oldString was not found in "${display}".`;
+      }
+      if (count > 1 && input.replaceAll !== true) {
+        return `Error: oldString appears ${count} times in "${display}". Provide more context or set replaceAll: true.`;
+      }
 
-    const updated =
-      input.replaceAll === true
-        ? text.split(input.oldString).join(input.newString)
-        : text.replace(input.oldString, input.newString);
+      const updated =
+        input.replaceAll === true
+          ? text.split(input.oldString).join(input.newString)
+          : text.replace(input.oldString, input.newString);
 
-    assertNotAborted(context.signal);
-    await writeFile(absolutePath, updated, "utf8");
+      assertNotAborted(context.signal);
+      await writeFile(absolutePath, updated, "utf8");
 
-    const replaced = input.replaceAll === true ? count : 1;
-    return `Edited ${display}: replaced ${replaced} occurrence${replaced === 1 ? "" : "s"}.`;
+      const replaced = input.replaceAll === true ? count : 1;
+      return `Edited ${display}: replaced ${replaced} occurrence${replaced === 1 ? "" : "s"}.`;
+    });
   },
 };

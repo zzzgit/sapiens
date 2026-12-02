@@ -107,6 +107,15 @@ describe("write tool", () => {
     await writeTool.execute({ path: "notes.txt", content: "new\n" }, { cwd });
     expect(await readTool.execute({ path: "notes.txt" }, { cwd })).toBe("1| new");
   });
+
+  test("serializes concurrent writes to the same path", async () => {
+    const cwd = makeTempDir();
+    const writes = ["one", "two", "three"].map((content) =>
+      writeTool.execute({ path: "notes.txt", content }, { cwd }),
+    );
+    await Promise.all(writes);
+    expect(await readTool.execute({ path: "notes.txt" }, { cwd })).toBe("1| three");
+  });
 });
 
 describe("edit tool", () => {
@@ -147,6 +156,21 @@ describe("edit tool", () => {
       { cwd },
     );
     expect(output).toContain("oldString was not found");
+  });
+
+  test("does not lose concurrent edits to the same file", async () => {
+    const cwd = makeTempDir();
+    writeFile(cwd, "app.ts", "const a = 1;\nconst b = 2;\nconst c = 3;\n");
+
+    await Promise.all([
+      editTool.execute({ path: "app.ts", oldString: "const a = 1;", newString: "const a = 10;" }, { cwd }),
+      editTool.execute({ path: "app.ts", oldString: "const b = 2;", newString: "const b = 20;" }, { cwd }),
+      editTool.execute({ path: "app.ts", oldString: "const c = 3;", newString: "const c = 30;" }, { cwd }),
+    ]);
+
+    expect(await readTool.execute({ path: "app.ts" }, { cwd })).toBe(
+      "1| const a = 10;\n2| const b = 20;\n3| const c = 30;",
+    );
   });
 });
 

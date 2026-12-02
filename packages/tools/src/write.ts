@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { withFileLock } from "./file-lock";
 import { assertNotAborted, relativeDisplayPath, resolveToolPath } from "./paths";
 import type { ToolDefinition } from "./types";
 
@@ -28,11 +29,13 @@ export const writeTool: ToolDefinition = {
     const input = writeInputSchema.parse(rawInput);
     const absolutePath = resolveToolPath(context.cwd, input.path);
 
-    assertNotAborted(context.signal);
-    await mkdir(dirname(absolutePath), { recursive: true });
-    await writeFile(absolutePath, input.content, "utf8");
+    return withFileLock(absolutePath, async () => {
+      assertNotAborted(context.signal);
+      await mkdir(dirname(absolutePath), { recursive: true });
+      await writeFile(absolutePath, input.content, "utf8");
 
-    const bytes = Buffer.byteLength(input.content, "utf8");
-    return `Wrote ${relativeDisplayPath(context.cwd, absolutePath)} (${bytes} bytes).`;
+      const bytes = Buffer.byteLength(input.content, "utf8");
+      return `Wrote ${relativeDisplayPath(context.cwd, absolutePath)} (${bytes} bytes).`;
+    });
   },
 };
