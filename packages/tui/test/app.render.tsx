@@ -5,9 +5,15 @@ import type { CapturedFrame, TreeSitterClient } from "@opentui/core";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
 import { App } from "../src/app";
-import type { Clipboard, ClipboardStatus } from "../src/clipboard";
+import type { Clipboard, ClipboardRead, ClipboardStatus } from "../src/clipboard";
 import { resolveTheme } from "../src/theme";
-import type { TuiController, TuiPermissionChoice, TuiUsage } from "../src/types";
+import type {
+  TuiController,
+  TuiImageAttachment,
+  TuiPermissionChoice,
+  TuiTurnRequest,
+  TuiUsage,
+} from "../src/types";
 
 export const testUsage: TuiUsage = {
   inputTokens: 10,
@@ -45,6 +51,31 @@ export function fakeController(): FakeController {
       events.emit("text.delta", { text: "Done." });
       events.emit("usage", testUsage);
       return { text: "Done.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+export interface ImageController extends FakeController {
+  readonly turns: TuiTurnRequest[];
+  readonly images: readonly TuiImageAttachment[][];
+}
+
+/** Records the images attached to each turn so tests can assert the paste path. */
+export function imageController(): ImageController {
+  const base = fakeController();
+  const turns: TuiTurnRequest[] = [];
+  return {
+    ...base,
+    model: { id: "mock/model", provider: "mock", supportsVision: true },
+    get turns() {
+      return turns;
+    },
+    get images() {
+      return turns.map((turn) => [...(turn.images ?? [])]);
+    },
+    async turn(request) {
+      turns.push(request);
+      return base.turn(request);
     },
   };
 }
@@ -604,7 +635,11 @@ export interface CaptureClipboard extends Clipboard {
 }
 
 export function captureClipboard(
-  options: { feedback?: boolean; status?: ClipboardStatus } = {},
+  options: {
+    feedback?: boolean;
+    status?: ClipboardStatus;
+    read?: () => Promise<ClipboardRead | undefined>;
+  } = {},
 ): CaptureClipboard {
   const writes: string[] = [];
   return {
@@ -614,6 +649,9 @@ export function captureClipboard(
     write(text: string) {
       writes.push(text);
       return this.status;
+    },
+    read() {
+      return options.read?.() ?? Promise.resolve(undefined);
     },
   };
 }

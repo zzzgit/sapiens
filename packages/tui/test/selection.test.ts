@@ -15,6 +15,9 @@ function fakeClipboard(): Clipboard & { writes: string[] } {
   return {
     writes,
     feedback: true,
+    read() {
+      return Promise.resolve(undefined);
+    },
     write(text: string) {
       writes.push(text);
       return "terminal";

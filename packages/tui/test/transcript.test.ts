@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { AgentMessage } from "@sapiens/core";
 import {
   appendError,
   appendNotice,
@@ -9,6 +10,7 @@ import {
   finalizeAssistant,
   hasAssistantText,
   toggleAllTools,
+  transcriptFromMessages,
   visibleAssistantHeaders,
   type TranscriptEntry,
   type TranscriptState,
@@ -209,5 +211,25 @@ describe("transcript", () => {
     });
     const result = finalizeAssistant(state, "same");
     expect(result).toBe(state);
+  });
+
+  test("rebuilds a saved user turn with its attached image", () => {
+    const messages: AgentMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "look at this" },
+          { type: "file", mediaType: "image/png", data: { type: "data", data: "AAAA" } },
+        ],
+      },
+    ];
+
+    const state = transcriptFromMessages(messages);
+
+    expect(state.entries[0]).toMatchObject({
+      kind: "user",
+      text: "look at this",
+      images: [{ mimeType: "image/png", data: "AAAA" }],
+    });
   });
 });

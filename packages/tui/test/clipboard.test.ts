@@ -137,4 +137,23 @@ describe("createClipboard", () => {
     expect(clipboard.write("hello")).toBe("failed");
     expect(pbcopy).toBe(0);
   });
+
+  test("reads an image from the injected clipboard reader", async () => {
+    const image = { mimeType: "image/png", data: "AAAA", bytes: 4 };
+    const clipboard = createClipboard(fakeRenderer(), {
+      env: {},
+      readClipboard: async () => ({ kind: "image", image }),
+    });
+
+    await expect(clipboard.read()).resolves.toEqual({ kind: "image", image });
+  });
+
+  test("reads plain text from the injected clipboard reader", async () => {
+    const clipboard = createClipboard(fakeRenderer(), {
+      env: {},
+      readClipboard: async () => ({ kind: "text", text: "hello" }),
+    });
+
+    await expect(clipboard.read()).resolves.toEqual({ kind: "text", text: "hello" });
+  });
 });

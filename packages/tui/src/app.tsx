@@ -36,6 +36,7 @@ import {
   createModifiedFileTracker,
   type ModifiedFile,
 } from "./modified-files";
+import { describeImage } from "./images";
 import { copySelection } from "./selection";
 import { PermissionPrompt } from "./permission";
 import { SessionPicker } from "./sessions";
@@ -54,6 +55,7 @@ import {
 } from "./transcript";
 import type {
   TuiController,
+  TuiImageAttachment,
   TuiModelSummary,
   TuiPermissionChoice,
   TuiPermissionRequest,
@@ -70,13 +72,14 @@ const KEY_BINDINGS: KeyBinding[] = [
 ];
 
 const HELP =
-  "Commands: /help · /clear · /new · /sessions · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
+  "Commands: /help · /clear · /new · /sessions · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-V attach image · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
 
 const TRANSCRIPT_PADDING_X = 2;
 const BODY_INDENT = 3;
 const SIDEBAR_WIDTH = 42;
 const SIDEBAR_BREAKPOINT = 120;
 const COPY_STATUS_MS = 1500;
+const MAX_ATTACHMENTS = 5;
 
 const LEFT_BORDER_CHARS = {
   topLeft: "",
@@ -131,6 +134,8 @@ export function App(props: AppProps): JSX.Element {
   const [title, setTitle] = createSignal<string | undefined>(props.controller.title);
   const [usage, setUsage] = createSignal<TuiUsage>({ ...ZERO_USAGE });
   const [inputLines, setInputLines] = createSignal(1);
+  const [attachments, setAttachments] = createSignal<readonly TuiImageAttachment[]>([]);
+  const [readingClipboard, setReadingClipboard] = createSignal(false);
   const [pendingApproval, setPendingApproval] = createSignal<PendingApproval>();
   const [sessionPicker, setSessionPicker] = createSignal<readonly TuiSessionSummary[]>();
   const renderer = useRenderer();
@@ -142,7 +147,7 @@ export function App(props: AppProps): JSX.Element {
 
   let textarea: TextareaRenderable | undefined;
   let abortController: AbortController | undefined;
-  let queued: string | undefined;
+  let queued: { text: string; images: readonly TuiImageAttachment[] } | undefined;
   let quitWhenIdle = false;
   const approvalQueue: PendingApproval[] = [];
 
@@ -257,6 +262,7 @@ export function App(props: AppProps): JSX.Element {
     setState(welcome(props.version));
     setUsage({ ...ZERO_USAGE });
     setTitle(undefined);
+    setAttachments([]);
     setStatus("ready");
     textarea?.focus();
   }
@@ -313,6 +319,7 @@ export function App(props: AppProps): JSX.Element {
     );
     setUsage(snapshot.usage);
     setTitle(snapshot.title);
+    setAttachments([]);
     setStatus("ready");
     textarea?.focus();
   }
@@ -346,10 +353,63 @@ export function App(props: AppProps): JSX.Element {
   };
   renderer.on("selection", onSelection);
 
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function flashStatus(message: string): void {
+    if (flashTimer !== undefined) {
+      clearTimeout(flashTimer);
+    }
+    setStatus(message);
+    flashTimer = setTimeout(() => {
+      flashTimer = undefined;
+      setStatus((current) => (current === message ? (busy() ? "working…" : "ready") : current));
+    }, COPY_STATUS_MS);
+  }
+
+  function removeAttachment(index: number): void {
+    setAttachments((current) => current.filter((_, position) => position !== index));
+  }
+
+  async function pasteClipboard(): Promise<void> {
+    if (readingClipboard()) {
+      return;
+    }
+    setReadingClipboard(true);
+    try {
+      const result = await clipboard.read();
+      if (result === undefined) {
+        flashStatus("clipboard is empty");
+        return;
+      }
+      if (result.kind === "text") {
+        if (result.text.length > 0) {
+          textarea?.insertText(result.text);
+        }
+        return;
+      }
+      if (props.controller.model.supportsVision !== true) {
+        setState((current) =>
+          appendNotice(current, "[image paste ignored — this model does not accept images]"),
+        );
+        return;
+      }
+      setAttachments((current) => [...current, result.image].slice(-MAX_ATTACHMENTS));
+      flashStatus(`attached ${describeImage(result.image)}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setState((current) => appendNotice(current, `[image paste failed: ${message}]`));
+    } finally {
+      setReadingClipboard(false);
+    }
+  }
+
   onCleanup(() => {
     renderer.off("selection", onSelection);
     if (copyTimer !== undefined) {
       clearTimeout(copyTimer);
+    }
+    if (flashTimer !== undefined) {
+      clearTimeout(flashTimer);
     }
   });
 
@@ -358,6 +418,11 @@ export function App(props: AppProps): JSX.Element {
       return;
     }
     if (pendingApproval() !== undefined || sessionPicker() !== undefined) {
+      return;
+    }
+    if (key.ctrl && key.name === "v") {
+      key.preventDefault();
+      void pasteClipboard();
       return;
     }
     if (key.ctrl && key.name === "c") {
@@ -391,10 +456,13 @@ export function App(props: AppProps): JSX.Element {
     }
   });
 
-  async function send(text: string): Promise<void> {
+  async function send(
+    text: string,
+    images: readonly TuiImageAttachment[] = [],
+  ): Promise<void> {
     setStatus("working…");
     setBusy(true);
-    setState((current) => appendUser(current, text));
+    setState((current) => appendUser(current, text, Date.now(), images));
 
     const controller = new AbortController();
     abortController = controller;
@@ -443,6 +511,7 @@ export function App(props: AppProps): JSX.Element {
     try {
       const result = await props.controller.turn({
         prompt: text,
+        ...(images.length > 0 ? { images } : {}),
         events,
         signal: controller.signal,
       });
@@ -490,13 +559,14 @@ export function App(props: AppProps): JSX.Element {
     queued = undefined;
     textarea?.focus();
     if (next !== undefined) {
-      void send(next);
+      void send(next.text, next.images);
     }
   }
 
   function handleSubmit(): void {
     const text = textarea?.plainText.trim() ?? "";
-    if (text.length === 0) {
+    const images = attachments();
+    if (text.length === 0 && images.length === 0) {
       return;
     }
     textarea?.setText("");
@@ -512,6 +582,7 @@ export function App(props: AppProps): JSX.Element {
     }
     if (text === "/clear") {
       setState(welcome(props.version));
+      setAttachments([]);
       return;
     }
     if (text === "/new") {
@@ -531,12 +602,13 @@ export function App(props: AppProps): JSX.Element {
       );
       return;
     }
+    setAttachments([]);
     if (busy()) {
-      queued = text;
+      queued = { text, images };
       setStatus("queued — sends when this turn finishes");
       return;
     }
-    void send(text);
+    void send(text, images);
   }
 
   return (
@@ -612,6 +684,27 @@ export function App(props: AppProps): JSX.Element {
             paddingBottom={1}
             onMouseDown={() => textarea?.focus()}
           >
+            <Show when={attachments().length > 0}>
+              <box flexDirection="column" flexShrink={0} paddingBottom={1}>
+                <Index each={attachments()}>
+                  {(image, index) => (
+                    <box flexDirection="row" gap={1}>
+                      <text fg={props.theme.accent}>▣</text>
+                      <text fg={props.theme.fg}>{describeImage(image())}</text>
+                      <text
+                        fg={props.theme.muted}
+                        onMouseDown={(event) => {
+                          event.stopPropagation();
+                          removeAttachment(index);
+                        }}
+                      >
+                        remove
+                      </text>
+                    </box>
+                  )}
+                </Index>
+              </box>
+            </Show>
             <textarea
               ref={(element) => {
                 textarea = element;
@@ -851,9 +944,20 @@ function UserMessage(props: UserMessageProps): JSX.Element {
       borderColor={props.theme.secondary}
       customBorderChars={LEFT_BORDER_CHARS}
     >
-      <text fg={props.theme.fg} wrapMode="word">
-        {props.entry.text}
-      </text>
+      <Show when={props.entry.images !== undefined && props.entry.images.length > 0}>
+        <box flexDirection="column" gap={0}>
+          <Index each={props.entry.images ?? []}>
+            {(image) => (
+              <text fg={props.theme.muted}>▣ {describeImage(image())}</text>
+            )}
+          </Index>
+        </box>
+      </Show>
+      <Show when={props.entry.text.length > 0}>
+        <text fg={props.theme.fg} wrapMode="word">
+          {props.entry.text}
+        </text>
+      </Show>
       <text fg={props.theme.muted}>{formatTimestamp(props.entry.createdAt)}</text>
     </box>
   );

@@ -1,11 +1,18 @@
 import type { AgentMessage } from "@sapiens/core";
 import { summarizeToolInput, toolPresentation } from "./format";
 import { parseTodoInput, type TodoItem } from "./todos";
+import type { TuiImageAttachment } from "./types";
 
 export type ToolStatus = "running" | "ok" | "error";
 
 export type TranscriptEntry =
-  | { kind: "user"; id: string; text: string; createdAt: number }
+  | {
+      kind: "user";
+      id: string;
+      text: string;
+      createdAt: number;
+      images?: readonly TuiImageAttachment[];
+    }
   | { kind: "assistant"; id: string; text: string }
   | { kind: "reasoning"; id: string; text: string }
   | {
@@ -78,11 +85,18 @@ export function appendUser(
   state: TranscriptState,
   text: string,
   createdAt: number = Date.now(),
+  images: readonly TuiImageAttachment[] = [],
 ): TranscriptState {
   const generated = nextId(state, "user-");
   return appendEntry(
     { ...generated.state, currentAssistant: undefined, currentReasoning: undefined },
-    { kind: "user", id: generated.id, text, createdAt },
+    {
+      kind: "user",
+      id: generated.id,
+      text,
+      createdAt,
+      ...(images.length > 0 ? { images: [...images] } : {}),
+    },
   );
 }
 
@@ -310,22 +324,49 @@ export function hasAssistantText(state: TranscriptState): boolean {
   return state.entries.some((entry) => entry.kind === "assistant" && entry.text.length > 0);
 }
 
-function userContentText(content: unknown): string {
+interface UserContentSummary {
+  text: string;
+  images: TuiImageAttachment[];
+}
+
+function userContent(content: unknown): UserContentSummary {
   if (typeof content === "string") {
-    return content;
+    return { text: content, images: [] };
   }
   if (!Array.isArray(content)) {
-    return "";
+    return { text: "", images: [] };
   }
-  return content
-    .flatMap((part) => {
-      if (typeof part !== "object" || part === null) {
-        return [];
+
+  const texts: string[] = [];
+  const images: TuiImageAttachment[] = [];
+  for (const part of content) {
+    if (typeof part !== "object" || part === null) {
+      continue;
+    }
+    const record = part as Record<string, unknown>;
+    if (record.type === "text" && typeof record.text === "string") {
+      texts.push(record.text);
+    } else if (
+      record.type === "file" &&
+      typeof record.mediaType === "string" &&
+      record.mediaType.startsWith("image/")
+    ) {
+      const data = record.data;
+      if (typeof data !== "object" || data === null) {
+        continue;
       }
-      const record = part as Record<string, unknown>;
-      return record.type === "text" && typeof record.text === "string" ? [record.text] : [];
-    })
-    .join("\n");
+      const dataRecord = data as Record<string, unknown>;
+      if (dataRecord.type === "data" && typeof dataRecord.data === "string") {
+        images.push({ mimeType: record.mediaType, data: dataRecord.data });
+      }
+    } else if (record.type === "image" && typeof record.image === "string") {
+      images.push({
+        mimeType: typeof record.mediaType === "string" ? record.mediaType : "image/png",
+        data: record.image,
+      });
+    }
+  }
+  return { text: texts.join("\n"), images };
 }
 
 function toolOutputResult(output: unknown): { text: string; isError: boolean } {
@@ -372,9 +413,9 @@ export function transcriptFromMessages(messages: readonly AgentMessage[]): Trans
   for (const message of messages) {
     switch (message.role) {
       case "user": {
-        const text = userContentText(message.content);
-        if (text.length > 0) {
-          state = appendUser(state, text);
+        const { text, images } = userContent(message.content);
+        if (text.length > 0 || images.length > 0) {
+          state = appendUser(state, text, undefined, images);
         }
         break;
       }

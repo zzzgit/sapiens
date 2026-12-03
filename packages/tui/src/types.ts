@@ -19,7 +19,17 @@ export interface TuiPricing {
 export interface TuiModelSummary {
   id: string;
   provider: string;
+  supportsVision?: boolean;
   pricing?: TuiPricing;
+}
+
+/** An image attached to the prompt and sent along with the next turn. */
+export interface TuiImageAttachment {
+  mimeType: string;
+  /** Base64-encoded image bytes. */
+  data: string;
+  /** Size in bytes, when the source knows it. */
+  bytes?: number;
 }
 
 export type TuiPermissionChoice = "once" | "always" | "reject";
@@ -33,6 +43,7 @@ export interface TuiPermissionRequest {
 
 export interface TuiTurnRequest {
   prompt: string;
+  images?: readonly TuiImageAttachment[];
   events: EventBus<AgentEvents>;
   signal: AbortSignal;
 }

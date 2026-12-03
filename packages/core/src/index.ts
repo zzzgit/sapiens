@@ -2,6 +2,7 @@ export { DOOM_LOOP_THRESHOLD, runAgent, splitShellCommands } from "./agent";
 export {
   COMPACTION_SYSTEM_PROMPT,
   COMPACTION_THRESHOLD_RATIO,
+  IMAGE_TOKEN_ESTIMATE,
   KEEP_RECENT_RATIO,
   PRUNE_TOOL_OUTPUT_CHARS,
   SUMMARY_MAX_INPUT_CHARS,
@@ -90,7 +91,9 @@ export {
   type SessionRecord,
   type SessionSummary,
 } from "./session";
+export { userMessage } from "./types";
 export type {
+  AgentImageInput,
   AgentMessage,
   AgentResponseMessage,
   AgentResult,

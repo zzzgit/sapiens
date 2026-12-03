@@ -7,6 +7,8 @@ export const KEEP_RECENT_RATIO = 0.3;
 export const PRUNE_TOOL_OUTPUT_CHARS = 20_000;
 export const SUMMARY_MESSAGE_PREFIX = "[Context summary of earlier conversation]";
 export const SUMMARY_MAX_INPUT_CHARS = 120_000;
+/** Rough per-image cost used to budget context; providers charge far more than the label text. */
+export const IMAGE_TOKEN_ESTIMATE = 1_000;
 const SUMMARY_MIN_MESSAGE_CHARS = 500;
 
 export const COMPACTION_SYSTEM_PROMPT = `You compact the conversation history of a terminal coding agent so work can continue without rereading everything.
@@ -54,6 +56,10 @@ export function messageText(message: AgentMessage): string {
   for (const part of message.content) {
     if (part.type === "text") {
       parts.push(part.text);
+    } else if (part.type === "file") {
+      parts.push(part.mediaType.startsWith("image/") ? "[image]" : `[file ${part.mediaType}]`);
+    } else if (part.type === "image") {
+      parts.push("[image]");
     } else if (part.type === "tool-call") {
       parts.push(`[tool-call ${part.toolName} ${safeJson(part.input)}]`);
     } else if (part.type === "tool-result") {
@@ -73,7 +79,15 @@ export function estimateTextTokens(text: string): number {
 }
 
 export function estimateMessageTokens(message: AgentMessage): number {
-  return 4 + estimateTextTokens(messageText(message));
+  let imageTokens = 0;
+  if (typeof message.content !== "string") {
+    for (const part of message.content) {
+      if (part.type === "image" || (part.type === "file" && part.mediaType.startsWith("image/"))) {
+        imageTokens += IMAGE_TOKEN_ESTIMATE;
+      }
+    }
+  }
+  return 4 + estimateTextTokens(messageText(message)) + imageTokens;
 }
 
 export function estimateMessagesTokens(messages: readonly AgentMessage[]): number {

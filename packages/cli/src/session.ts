@@ -10,6 +10,7 @@ import {
   readSessionTitle,
   readSessionUsage,
   runAgent,
+  userMessage,
   type AgentMessage,
   type AgentResponseMessage,
 } from "@sapiens/core";
@@ -57,6 +58,7 @@ function modelSummary(modelInfo: ModelInfo): TuiModelSummary {
   return {
     id: modelInfo.id,
     provider: modelInfo.provider,
+    supportsVision: modelInfo.supportsVision,
     ...(modelInfo.pricing !== undefined ? { pricing: modelInfo.pricing } : {}),
   };
 }
@@ -241,11 +243,11 @@ export class InteractiveSession implements TuiController {
   }
 
   private async runTurn(request: TuiTurnRequest): Promise<TuiTurnResult> {
-    const user: AgentMessage = { role: "user", content: request.prompt };
+    const user = userMessage(request.prompt, request.images ?? []);
     this.store.appendMessage(user);
 
     const titlePromise =
-      this.title === undefined
+      this.title === undefined && request.prompt.trim().length > 0
         ? generateSessionTitle({
             model: this.languageModel,
             prompt: request.prompt,

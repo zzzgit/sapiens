@@ -187,6 +187,103 @@ describe("App", () => {
     expect(frame).toContain("15 tok");
   });
 
+  test("Ctrl-V attaches a clipboard image and sends it with the prompt", async () => {
+    const { captureClipboard, imageController, renderApp } = await import("./app.render");
+    const controller = imageController();
+    const image = { mimeType: "image/png", data: "AAAA", bytes: 4 };
+    const clipboard = captureClipboard({ read: async () => ({ kind: "image", image }) });
+    const setup = await renderApp(controller, { clipboard });
+    try {
+      setup.mockInput.pressKey("v", { ctrl: true });
+      const attached = await setup.waitForFrame((value) => value.includes("PNG image"), {
+        maxPasses: 60,
+      });
+      expect(attached).toContain("PNG image");
+
+      await setup.mockInput.typeText("what is this");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.turns.length > 0);
+      expect(controller.prompts).toEqual(["what is this"]);
+      expect(controller.images[0]).toEqual([image]);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("only the remove label drops an attachment", async () => {
+    const { captureClipboard, imageController, renderApp } = await import("./app.render");
+    const controller = imageController();
+    const clipboard = captureClipboard({
+      read: async () => ({
+        kind: "image",
+        image: { mimeType: "image/png", data: "AAAA", bytes: 4 },
+      }),
+    });
+    const setup = await renderApp(controller, { clipboard });
+    try {
+      setup.mockInput.pressKey("v", { ctrl: true });
+      const frame = await setup.waitForFrame((value) => value.includes("PNG image"), {
+        maxPasses: 60,
+      });
+
+      const labelRow = frame.split("\n").findIndex((line) => line.includes("PNG image"));
+      const labelCol = frame.split("\n")[labelRow]!.indexOf("PNG image");
+      await setup.mockMouse.click(labelCol, labelRow);
+      await setup.flush();
+      expect(setup.captureCharFrame()).toContain("remove");
+
+      const after = setup.captureCharFrame();
+      const removeRow = after.split("\n").findIndex((line) => line.includes("PNG image"));
+      const removeCol = after.split("\n")[removeRow]!.indexOf("remove");
+      await setup.mockMouse.click(removeCol, removeRow);
+      await setup.flush();
+      expect(setup.captureCharFrame()).not.toContain("remove");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("Ctrl-V inserts clipboard text into the prompt", async () => {
+    const { captureClipboard, fakeController, renderApp } = await import("./app.render");
+    const controller = fakeController();
+    const clipboard = captureClipboard({
+      read: async () => ({ kind: "text", text: "pasted text" }),
+    });
+    const setup = await renderApp(controller, { clipboard });
+    try {
+      setup.mockInput.pressKey("v", { ctrl: true });
+      const frame = await setup.waitForFrame((value) => value.includes("pasted text"), {
+        maxPasses: 60,
+      });
+      expect(frame).toContain("pasted text");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("rejects an image when the model does not support vision", async () => {
+    const { captureClipboard, fakeController, renderApp } = await import("./app.render");
+    const controller = fakeController();
+    const clipboard = captureClipboard({
+      read: async () => ({
+        kind: "image",
+        image: { mimeType: "image/png", data: "AAAA", bytes: 4 },
+      }),
+    });
+    const setup = await renderApp(controller, { clipboard });
+    try {
+      setup.mockInput.pressKey("v", { ctrl: true });
+      const frame = await setup.waitForFrame(
+        (value) => value.includes("model does not accept images"),
+        { maxPasses: 60 },
+      );
+      expect(frame).toContain("model does not accept images");
+      expect(frame).not.toContain("PNG image");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
   test("ends an assistant turn with a model and duration footer", async () => {
     const { fakeController, renderApp } = await import("./app.render");
     const controller = fakeController();

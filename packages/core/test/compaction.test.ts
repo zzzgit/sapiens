@@ -14,10 +14,13 @@ import {
   SUMMARY_MESSAGE_PREFIX,
   compactMessages,
   estimateMessagesTokens,
+  IMAGE_TOKEN_ESTIMATE,
+  messageText,
   planCompaction,
   pruneToolOutputs,
   runAgent,
   shouldCompact,
+  userMessage,
   type AgentMessage,
   type AgentEvents,
   EventBus,
@@ -93,6 +96,14 @@ describe("context estimates", () => {
     expect(estimateMessagesTokens(messages)).toBeGreaterThanOrEqual(100);
     expect(shouldCompact(messages, 100, 0.85)).toBe(true);
     expect(shouldCompact(messages, 10_000, 0.85)).toBe(false);
+  });
+
+  test("counts attached images toward the context estimate", () => {
+    const messages: AgentMessage[] = [
+      userMessage("look", [{ mimeType: "image/png", data: "AAAA" }]),
+    ];
+    expect(messageText(messages[0]!)).toContain("[image]");
+    expect(estimateMessagesTokens(messages)).toBeGreaterThanOrEqual(IMAGE_TOKEN_ESTIMATE);
   });
 
   test("prunes oversized tool output behind a reference", () => {
