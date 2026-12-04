@@ -396,4 +396,42 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("- write:");
     expect(prompt).toContain("approval");
   });
+
+  test("injects project instructions when provided", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/work",
+      modelId: "mock/mock-model",
+      tools: [readTool],
+      platform: "test",
+      instructions: "Use tabs and run bun test.",
+    });
+
+    expect(prompt).toContain("<project-instructions>");
+    expect(prompt).toContain("Use tabs and run bun test.");
+    expect(prompt).toContain("</project-instructions>");
+  });
+
+  test("teaches the agent to maintain durable AGENTS.md memory", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/work",
+      modelId: "mock/mock-model",
+      tools: [readTool],
+      platform: "test",
+    });
+
+    expect(prompt).toContain("Maintain AGENTS.md as durable repository memory");
+    expect(prompt).toContain("non-obvious, repo-specific trap");
+    expect(prompt).toContain("Never store secrets");
+  });
+
+  test("omits the instructions block when none are provided", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/work",
+      modelId: "mock/mock-model",
+      tools: [readTool],
+      platform: "test",
+    });
+
+    expect(prompt).not.toContain("<project-instructions>");
+  });
 });

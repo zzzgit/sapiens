@@ -78,6 +78,7 @@ export const rawConfigSchema = z
     policies: z.array(policyStatementSchema).optional(),
     limits: limitsSchema.optional(),
     tools: z.record(z.string(), z.boolean()).optional(),
+    instructions: z.boolean().optional(),
   })
   .strict();
 
@@ -100,6 +101,7 @@ export interface SapiensConfig {
   policies: PolicyStatement[];
   limits: ResolvedLimits;
   tools: Record<string, boolean>;
+  instructions?: boolean;
 }
 
 export const DEFAULT_MAX_STEPS = 25;
@@ -119,5 +121,6 @@ export function defaultRawConfig(): RawConfig {
     policies: [],
     limits: { maxSteps: DEFAULT_MAX_STEPS },
     tools: {},
+    instructions: true,
   };
 }

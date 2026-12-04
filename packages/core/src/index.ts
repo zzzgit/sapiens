@@ -23,6 +23,12 @@ export {
 export { formatCost, formatTokens, formatUsageMeter, usageCost } from "./cost";
 export { EventBus, type AgentEvents, type EventListener } from "./events";
 export {
+  collectInstructionFiles,
+  INSTRUCTIONS_FILENAME,
+  loadProjectInstructions,
+  MAX_INSTRUCTIONS_CHARS,
+} from "./instructions";
+export {
   PermissionEngine,
   evaluatePermissionPolicy,
   evaluatePermissionPolicyAll,

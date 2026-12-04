@@ -46,7 +46,13 @@ describe("loadConfig", () => {
     expect(config.policies).toEqual([]);
     expect(config.provider).toEqual({});
     expect(config.tools).toEqual({});
+    expect(config.instructions).toBe(true);
     expect(sources).toEqual([{ kind: "defaults" }]);
+  });
+
+  test("accepts an instructions toggle", () => {
+    const parsed = parseConfigText(`{ "instructions": false }`, "/tmp/instructions.jsonc");
+    expect(parsed.instructions).toBe(false);
   });
 
   test("parses policy statements as an inert placeholder", () => {

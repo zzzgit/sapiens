@@ -152,7 +152,8 @@ results feed the next step.
 Mechanics:
 
 - Build the system prompt (role, environment, tool guidance, permission
-  summary). No repo map is injected at startup.
+  summary, and `AGENTS.md` project instructions from `cwd` up to the git root).
+  No repo map is injected at startup.
 - Start on the AI SDK's **built-in multi-step mode**, using its step and stop
   hooks for budgets, compaction, and loop detection. **Refactor to a manual
   outer loop only if** those hooks prove insufficient for step-level control.

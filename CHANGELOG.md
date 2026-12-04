@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The sidebar `Context` block pairs each token count with its detail instead of
+  listing them separately: `1.7M, 1.7M cached` then `17k, 7.8k reasoning`. The
+  redundant total-tokens row is gone (the total still shows in the status row
+  and tool-card footer), and cost stays on its own line under the header.
+- The system prompt now includes `AGENTS.md` instructions found from `cwd` up to
+  the git root, concatenated root-first and capped at 32k characters. Disable
+  with `"instructions": false` in config. The prompt also tells the agent to
+  append durable, repo-specific gotchas (or rules the user asks it to remember)
+  to the nearest `AGENTS.md` with edit.
 - `/sessions` opens an opencode-style searchable session picker: saved sessions
   are listed newest first with their title and relative time, arrow keys (or
   Ctrl-P/N) move, printable characters filter, and Enter reopens the selection.

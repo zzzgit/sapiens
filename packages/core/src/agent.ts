@@ -18,6 +18,7 @@ import {
 } from "ai";
 import { compactMessages } from "./compaction";
 import { EventBus, type AgentEvents } from "./events";
+import { loadProjectInstructions } from "./instructions";
 import { PermissionEngine, type PermissionRequest } from "./permissions";
 import { buildSystemPrompt } from "./prompt";
 import type {
@@ -719,6 +720,9 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
     return [...workingMessages];
   }
 
+  const instructions =
+    options.config.instructions === false ? undefined : loadProjectInstructions(options.cwd);
+
   try {
     const result = streamText({
       model: options.model,
@@ -727,6 +731,7 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
         cwd: options.cwd,
         modelId: options.modelInfo.id,
         tools: [...options.tools.values()] as readonly ToolDefinition[],
+        instructions,
       }),
       ...input,
       tools,

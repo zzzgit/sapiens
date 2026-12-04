@@ -59,6 +59,7 @@ export function resolveConfigLayers(layers: readonly RawConfig[]): SapiensConfig
   let policies: PolicyStatement[] = [];
   let limits: ResolvedLimits = { maxSteps: DEFAULT_MAX_STEPS };
   let tools: Record<string, boolean> = {};
+  let instructions = true;
 
   for (const layer of layers) {
     if (layer.model !== undefined) {
@@ -82,9 +83,19 @@ export function resolveConfigLayers(layers: readonly RawConfig[]): SapiensConfig
     if (layer.tools !== undefined) {
       tools = { ...tools, ...layer.tools };
     }
+    if (layer.instructions !== undefined) {
+      instructions = layer.instructions;
+    }
   }
 
-  const config: SapiensConfig = { provider, permissions, policies, limits, tools };
+  const config: SapiensConfig = {
+    provider,
+    permissions,
+    policies,
+    limits,
+    tools,
+    instructions,
+  };
   if (model !== undefined) {
     config.model = model;
   }
