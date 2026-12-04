@@ -161,9 +161,9 @@ export class InteractiveSession implements TuiController {
     this.herdr.report("idle");
   }
 
-  /** Saved sessions for the `/sessions` picker, newest first. */
+  /** Saved sessions for the `/sessions` picker, newest first, scoped to this project. */
   listSessions(): readonly TuiSessionSummary[] {
-    return listSessionSummaries({ env: this.env }).map((summary) => ({
+    return listSessionSummaries({ env: this.env, cwd: this.cwd }).map((summary) => ({
       id: summary.id,
       updatedAt: summary.updatedAt,
       ...(summary.title !== undefined ? { title: summary.title } : {}),

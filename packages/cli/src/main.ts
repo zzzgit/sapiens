@@ -141,7 +141,7 @@ function resolveSessionId(options: CliOptions, io: CliIO): string | undefined {
     return options.session;
   }
   if (options.continueSession) {
-    return latestSessionId({ env: io.env });
+    return latestSessionId({ env: io.env, cwd: options.cwd });
   }
   return undefined;
 }

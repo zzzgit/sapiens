@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { PermissionRule } from "@sapiens/config";
 import type { NormalizedUsage } from "@sapiens/providers";
+import { findProjectRoot } from "./instructions";
 import type { PermissionAudit } from "./permissions";
 import type { AgentMessage } from "./types";
 
@@ -51,6 +52,14 @@ export type SessionRecord =
 export interface SessionLocationOptions {
   env?: Record<string, string | undefined>;
   homeDir?: string;
+}
+
+export interface SessionListOptions extends SessionLocationOptions {
+  /**
+   * When set, only sessions belonging to the same project (git root) are
+   * returned. Sessions outside that project stay on disk but are not listed.
+   */
+  cwd?: string;
 }
 
 export interface FileSessionStoreOptions extends SessionLocationOptions {
@@ -113,13 +122,14 @@ export function listSessionIds(options: SessionLocationOptions = {}): string[] {
     .map((entry) => entry.id);
 }
 
-export function latestSessionId(options: SessionLocationOptions = {}): string | undefined {
-  return listSessionIds(options)[0];
+export function latestSessionId(options: SessionListOptions = {}): string | undefined {
+  return listSessions(options)[0]?.id;
 }
 
 /** Saved sessions, newest first, with the metadata the picker needs to list them. */
-export function listSessions(options: SessionLocationOptions = {}): SessionSummary[] {
+export function listSessions(options: SessionListOptions = {}): SessionSummary[] {
   const directory = resolveSessionsDirectory(options);
+  const projectRoot = options.cwd !== undefined ? findProjectRoot(options.cwd) : undefined;
   let entries: string[];
   try {
     entries = readdirSync(directory);
@@ -157,11 +167,16 @@ export function listSessions(options: SessionLocationOptions = {}): SessionSumma
       }
     }
 
+    const cwd = header?.cwd ?? "";
+    if (projectRoot !== undefined && (cwd.length === 0 || findProjectRoot(cwd) !== projectRoot)) {
+      continue;
+    }
+
     summaries.push({
       id,
       updatedAt,
       createdAt: header?.createdAt ?? "",
-      cwd: header?.cwd ?? "",
+      cwd,
       model: header?.model ?? "",
       provider: header?.provider ?? "",
       ...(title !== undefined ? { title } : {}),

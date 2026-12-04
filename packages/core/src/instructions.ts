@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve } from "node:path";
 export const INSTRUCTIONS_FILENAME = "AGENTS.md";
 export const MAX_INSTRUCTIONS_CHARS = 32_000;
 
-function findInstructionsRoot(cwd: string): string {
+export function findProjectRoot(cwd: string): string {
   let directory = resolve(cwd);
   for (;;) {
     if (existsSync(join(directory, ".git"))) {
@@ -19,7 +19,7 @@ function findInstructionsRoot(cwd: string): string {
 }
 
 export function collectInstructionFiles(cwd: string): string[] {
-  const root = findInstructionsRoot(cwd);
+  const root = findProjectRoot(cwd);
   const found: string[] = [];
   let directory = resolve(cwd);
   for (;;) {

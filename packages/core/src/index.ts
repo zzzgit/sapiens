@@ -25,6 +25,7 @@ export { formatCost, formatTokens, formatUsageMeter, usageCost } from "./cost";
 export { EventBus, type AgentEvents, type EventListener } from "./events";
 export {
   collectInstructionFiles,
+  findProjectRoot,
   INSTRUCTIONS_FILENAME,
   loadProjectInstructions,
   MAX_INSTRUCTIONS_CHARS,
@@ -86,6 +87,7 @@ export {
   SESSION_FILE_EXTENSION,
   type FileSessionStoreOptions,
   type SessionHeader,
+  type SessionListOptions,
   type SessionLocationOptions,
   type SessionMetadata,
   type SessionRecord,

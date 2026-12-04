@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "@sapiens/config";
@@ -306,6 +306,58 @@ describe("InteractiveSession", () => {
     expect(session.sessionId).not.toBe(before);
     expect(session.sessionId).toMatch(/^[0-9a-f-]{8}$/);
     expect(session.title).toBeUndefined();
+  });
+
+  test("lists only saved sessions from the current project", () => {
+    const root = makeTempDir();
+    const repo = join(root, "repo");
+    const nested = join(repo, "packages", "app");
+    const other = join(root, "other");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(other, ".git"), { recursive: true });
+    const env = {
+      ANTHROPIC_API_KEY: "x",
+      XDG_CONFIG_HOME: join(root, ".config"),
+      SAPIENS_SESSIONS_DIR: join(root, ".sessions"),
+    };
+    const nestedSession = new FileSessionStore({
+      id: "nested123",
+      env,
+      cwd: nested,
+      model: "anthropic/claude-sonnet-4",
+      provider: "anthropic",
+    });
+    nestedSession.appendMessage({ role: "user", content: "nested question" });
+    nestedSession.setTitle("Nested work");
+    const otherSession = new FileSessionStore({
+      id: "other123",
+      env,
+      cwd: other,
+      model: "anthropic/claude-sonnet-4",
+      provider: "anthropic",
+    });
+    otherSession.appendMessage({ role: "user", content: "other question" });
+    otherSession.setTitle("Other work");
+
+    const { config } = loadConfig({ cwd: nested, env });
+    const session = new InteractiveSession({
+      config,
+      modelInfo: {
+        id: "anthropic/claude-sonnet-4",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        contextWindow: 200_000,
+        supportsTools: true,
+        supportsVision: true,
+      },
+      cwd: nested,
+      env,
+    });
+
+    expect(session.listSessions()).toEqual([
+      { id: "nested123", updatedAt: expect.any(Number), title: "Nested work" },
+    ]);
   });
 
   test("lists saved sessions and resumes the chosen one", () => {

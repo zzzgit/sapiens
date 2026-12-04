@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -168,6 +168,61 @@ describe("FileSessionStore", () => {
 
     expect(listSessionIds(options)).toEqual(["newer", "older"]);
     expect(latestSessionId(options)).toBe("newer");
+  });
+
+  test("scopes listings and latest selection to the same project root", () => {
+    const dir = makeTempDir();
+    const options = location(dir);
+    const repo = join(dir, "repo");
+    const nested = join(repo, "packages", "app");
+    const other = join(dir, "other");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(other, ".git"), { recursive: true });
+
+    const rootSession = new FileSessionStore({
+      ...options,
+      id: "root",
+      cwd: repo,
+      model: "m",
+      provider: "mock",
+    });
+    rootSession.appendMessage({ role: "user", content: "root" });
+    utimesSync(rootSession.filePath, new Date(1_000), new Date(1_000));
+
+    const nestedSession = new FileSessionStore({
+      ...options,
+      id: "nested",
+      cwd: nested,
+      model: "m",
+      provider: "mock",
+    });
+    nestedSession.appendMessage({ role: "user", content: "nested" });
+    utimesSync(nestedSession.filePath, new Date(2_000), new Date(2_000));
+
+    const otherSession = new FileSessionStore({
+      ...options,
+      id: "other",
+      cwd: other,
+      model: "m",
+      provider: "mock",
+    });
+    otherSession.appendMessage({ role: "user", content: "other" });
+    utimesSync(otherSession.filePath, new Date(3_000), new Date(3_000));
+
+    expect(listSessions(options).map((summary) => summary.id)).toEqual([
+      "other",
+      "nested",
+      "root",
+    ]);
+    expect(listSessions({ ...options, cwd: nested }).map((summary) => summary.id)).toEqual([
+      "nested",
+      "root",
+    ]);
+    expect(listSessions({ ...options, cwd: other }).map((summary) => summary.id)).toEqual([
+      "other",
+    ]);
+    expect(latestSessionId({ ...options, cwd: nested })).toBe("nested");
   });
 
   test("summarizes sessions with titles, metadata, and recent usage", () => {
