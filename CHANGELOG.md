@@ -1,5 +1,84 @@
 # Changelog
 
+## M4.10 — Sidebar todos
+
+- The sidebar now shows the session task list between Context and Modified files.
+  The list comes from the latest successful `todo` call, so the transcript keeps a
+  single source of truth and no controller state is added. Items use opencode's
+  `[ ]` / `[•]` / `[✓]` markers, the in-progress row takes the warning color, and
+  the whole section disappears once every task is completed, matching opencode's
+  `Todo` section.
+- The transcript entry for a `todo` call now carries the parsed item list, which
+  keeps malformed input from blanking the section.
+- Added unit tests for parsing and collection plus render tests for the section
+  and its colors. The suite is now 230 tests.
+
+## M4.9 — Collapsed tool calls and muted paths
+
+- Successful tool calls now collapse to their title row and duration, with no
+  output body, matching opencode's default of hiding completed tools. Ctrl-O
+  still expands everything, and failed calls keep a short preview since the
+  error text is the point of the card.
+- Modified-file paths in the sidebar render in the muted color under the
+  `Modified files` title, which stays at full text color, matching opencode's
+  sidebar hierarchy. The `×N` count shares the muted row.
+- Added render tests for the collapsed title row, the Ctrl-O expansion, the
+  failed-call preview, and the muted path color. The suite is now 221 tests.
+
+## M4.8 — Sidebar modified files
+
+- The sidebar now lists files changed by successful `edit`/`write` calls under
+  Context. Paths are relative to the working directory (or `~`-shortened when
+  outside it), repeated edits of one file collapse into a `×N` row, and failed
+  edits are omitted. opencode's per-file `+/-` counts are not reproducible here:
+  tool output carries no diffstat.
+- Added a render test for the section. The suite is now 217 tests.
+
+## M4.7 — TUI split borders
+
+- User message blocks and tool cards now draw left-and-right `┃` rules instead
+  of a left border only, matching OpenCode's split-bordered user blocks and the
+  siding already used by the thinking block. The transcript indent is unchanged,
+  so body text and tool titles stay at column 5.
+- Added a render test for the split borders. The suite is now 216 tests.
+
+## M4.6 — TUI readability
+
+- Assistant text streams as one transcript block per turn. Text that continues
+  after a tool call appends without starting a new block; the transcript derives
+  this from entry order rather than extra stored state.
+- Applied OpenCode-style typography: a 2-column transcript inset, body text at
+  column 5, tool cards at column 8, consistent indentation for reasoning,
+  notices, errors, and the working indicator, and a left-bordered panel for user
+  messages instead of a separate `you` label. Assistant markdown is trimmed
+  before rendering.
+- Tool cards now use the theme `panel` color with a subtle left border so they
+  stand out from the terminal background. Status, input, and hint rows share the
+  transcript inset, and the hint bar is shortened so it does not wrap at 80
+  columns.
+- Completed tool cards lead with a `#` marker instead of a `✓`, and drop the
+  redundant `ok` word — the duration alone conveys success. Failures keep
+  `✗ failed <duration>`; running cards keep `◆ running`.
+- Added a responsive right sidebar (42 columns, visible above 120 columns) that
+  surfaces context tokens, cost, input/output/cached/reasoning counts, model and
+  provider, session id, cwd and branch, status, and key hints. The transcript and
+  input pane take the remaining width.
+- Each assistant turn ends with a muted `▣ model · duration` footer in
+  the transcript, mirroring OpenCode's turn summary without its agent-mode
+  label, and replacing the earlier `sapiens` heading above the reply. Turn usage
+  now folds into that same line
+  (`▣ model · duration · tokens · cost`) instead of a separate `[turn]`
+  notice, so every turn closes with exactly one muted footer.
+- Aborted turns fold into the footer as `▣ model · interrupted`
+  instead of printing a separate `[aborted]` notice, so every turn still closes
+  with exactly one muted footer.
+- While a file-editing tool is running, the prompt status reads `editing…`
+  instead of `working…`. `edit` and `write` count as edits; `bash` can modify
+  files but is not detectable, so it keeps the generic status.
+- Added a `panel` token to the light and dark palettes and tests for transcript
+  indentation, tool-card backgrounds, wide-terminal sidebar rendering, and turn
+  footers. The suite is now 214 tests.
+
 ## M4.5 — Sandbox
 
 - Added a `Sandbox` seam in `@sapiens/tools`. `createSandbox` selects Seatbelt

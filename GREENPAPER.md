@@ -64,6 +64,7 @@ as settled.** All rows below are currently Confirmed.
 | Mini mode | Post-v1 `sapiens mini`; split-footer main screen with commit-on-complete | Confirmed |
 | Pager keys | Reuse transcript keymap | Confirmed |
 | Sandbox timing | M4.5, before extensibility | Confirmed |
+| TUI readability | M4.6: dedupe assistant heading, OpenCode indentation, panel tool cards, right sidebar | Confirmed |
 | Ops | Logging, tracing, test strategy | Confirmed |
 | Roadmap | M0–M6 | Confirmed |
 
@@ -336,7 +337,7 @@ front-end agnostic.
 ┌ live region ───────────────────────────────────────────────────────────┐
 │ status: model · provider · session · branch · tokens/cost              │
 │   ▸ assistant text (markdown, streaming)                               │
-│   ▸ tool card: bash  git status   ✓ 120ms   [expand ▸]                 │
+│   ▸ tool card: #  bash  git status · 120ms   [expand ▸]                │
 │   ▸ edit card: diff view (collapsed hunks)                             │
 │   ▸ input (multiline): > _                                             │
 └ hints: Enter send · Shift+Enter newline · Ctrl-C abort · /help ────────┘
@@ -513,6 +514,37 @@ the seam keeps later container backends additive.
 under Seatbelt; profile/backend selection and config merging are unit-tested;
 `bun test` and `bun run typecheck` pass.
 
+### 11.9 TUI Readability (M4.6)
+
+Landed as **M4.6**. The transcript adopts OpenCode's reading rhythm and adds a
+responsive right sidebar without changing the agent or the headless renderer.
+
+- **Headings**: assistant text keeps one `sapiens` heading per turn. Text that
+  continues after a tool call appends without repeating the heading; the
+  transcript derives this from entry order rather than storing extra state.
+- **Typography**: a 2-column viewport inset, body text at column 5, and tool
+  cards at column 8. Reasoning, notices, errors, and the working indicator share
+  the body indent; assistant markdown is trimmed before rendering.
+- **User messages**: rendered as a left-bordered panel backed by the theme
+  `panel` color instead of a separate `you` label.
+- **Tool cards**: use the theme `panel` background and a subtle left border so
+  they read as cards rather than plain transcript lines; expanded output keeps
+  the card indent.
+- **Sidebar**: a 42-column right sidebar appears when the terminal is wider than
+  120 columns, matching OpenCode's breakpoint. It shows context tokens, cost,
+  input/output/cached/reasoning counts, model and provider, session id, cwd and
+  branch, status, and key hints. The transcript and input pane take the
+  remaining width.
+- **Theming**: added a `panel` token to the light and dark palettes; `NO_COLOR`
+  still degrades to no explicit background.
+- **Layout polish**: status, input, and hint rows share the transcript inset,
+  and the hint bar is shortened so it does not wrap at 80 columns.
+
+**Acceptance:** a multi-step turn shows one assistant heading; body, user, and
+tool content align at the documented columns; tool cards render with the panel
+background; the sidebar appears only on wide terminals; `bun test` and
+`bun run typecheck` pass without network access.
+
 ## 12. Extensibility (post-v1)
 
 Design-time constraints to keep doors open:
@@ -626,6 +658,9 @@ v1 ships **M0–M4.4**; M4.5 and later are post-v1.
   fallback.
 - **M4.5 — Sandbox**: OS-level confinement (Seatbelt / bubblewrap-landlock /
   container) behind the `Sandbox` seam.
+- **M4.6 — TUI readability**: one assistant heading per turn, OpenCode-style
+  transcript indentation, panel-backed user and tool cards, and a responsive
+  right sidebar.
 - **M5 — Extensibility**: MCP, custom commands, skills, plugins.
 - **M6 — Server**: client/server protocol for multiple front-ends.
 
