@@ -6,6 +6,7 @@ import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
 import { App } from "../src/app";
 import type { Clipboard, ClipboardRead, ClipboardStatus } from "../src/clipboard";
+import { createPromptHistory, type PromptHistory } from "../src/history";
 import { resolveTheme } from "../src/theme";
 import type {
   TuiController,
@@ -650,6 +651,7 @@ export interface AppTestOptions {
   treeSitterClient?: TreeSitterClient;
   clipboard?: Clipboard;
   env?: Record<string, string | undefined>;
+  history?: PromptHistory;
   onQuit?: () => void;
 }
 
@@ -692,6 +694,7 @@ function app(controller: TuiController, options: AppTestOptions = {}) {
         : {})}
       {...(options.clipboard !== undefined ? { clipboard: options.clipboard } : {})}
       {...(options.env !== undefined ? { env: options.env } : {})}
+      history={options.history ?? createPromptHistory({ persist: false })}
     />
   );
 }

@@ -1,16 +1,19 @@
 import type { Accessor, JSX } from "solid-js";
 import {
   ErrorBoundary,
+  For,
   Index,
   Match,
   Show,
   Switch,
+  createEffect,
   createMemo,
   createSignal,
   onCleanup,
 } from "solid-js";
 import {
   SyntaxStyle,
+  measureEditText,
   type KeyBinding,
   type TextareaRenderable,
   type TreeSitterClient,
@@ -31,6 +34,13 @@ import {
 import { buildSyntaxStyles, type Theme } from "./theme";
 import { collectTodos, todoMarker, type TodoItem } from "./todos";
 import { createClipboard, type Clipboard } from "./clipboard";
+import {
+  SLASH_COMMANDS,
+  commandToken,
+  matchSlashCommands,
+  type SlashCommand,
+} from "./commands";
+import { createPromptHistory, type PromptHistory } from "./history";
 import {
   EDIT_TOOL_NAMES,
   createModifiedFileTracker,
@@ -72,7 +82,11 @@ const KEY_BINDINGS: KeyBinding[] = [
 ];
 
 const HELP =
-  "Commands: /help · /clear · /new · /sessions · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-V attach image · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Session picker: ↑/↓ select · Enter switch · Ctrl-R rename · Ctrl-D/X delete. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
+  "Commands: /help · /clear · /new · /sessions · /quit. Type / for suggestions · Tab completes · Enter runs. Keys: Enter send · Shift+Enter newline · ↑/↓ prompt history · Ctrl-V attach image · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Session picker: ↑/↓ select · Enter switch · Ctrl-R rename · Ctrl-D/X delete. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
+
+/** Both `/<name>` and its description share one row, padded like opencode's popup. */
+const COMMAND_DISPLAY_WIDTH =
+  Math.max(...SLASH_COMMANDS.map((command) => command.name.length + 1)) + 2;
 
 const TRANSCRIPT_PADDING_X = 2;
 const BODY_INDENT = 3;
@@ -125,6 +139,7 @@ export interface AppProps {
   treeSitterClient?: TreeSitterClient;
   env?: Record<string, string | undefined>;
   clipboard?: Clipboard;
+  history?: PromptHistory;
 }
 
 export function App(props: AppProps): JSX.Element {
@@ -138,8 +153,12 @@ export function App(props: AppProps): JSX.Element {
   const [readingClipboard, setReadingClipboard] = createSignal(false);
   const [pendingApproval, setPendingApproval] = createSignal<PendingApproval>();
   const [sessionPicker, setSessionPicker] = createSignal<readonly TuiSessionSummary[]>();
+  const [commandTokenValue, setCommandTokenValue] = createSignal<string>();
+  const [commandIndex, setCommandIndex] = createSignal(0);
+  const [commandDismissed, setCommandDismissed] = createSignal(false);
   const renderer = useRenderer();
   const clipboard = props.clipboard ?? createClipboard(renderer, { env: props.env });
+  const promptHistory = props.history ?? createPromptHistory({ env: props.env });
   const syntaxStyle = SyntaxStyle.fromStyles(
     buildSyntaxStyles(props.theme),
     renderer.nativeScene,
@@ -213,6 +232,27 @@ export function App(props: AppProps): JSX.Element {
     modifiedFileTracker.collect(state().entries, props.controller.cwd),
   );
   const todos = createMemo(() => collectTodos(state().entries));
+  const commandMatches = createMemo<readonly SlashCommand[]>(() => {
+    const token = commandTokenValue();
+    if (token === undefined || commandDismissed()) {
+      return [];
+    }
+    return matchSlashCommands(token);
+  });
+  const selectedCommand = createMemo(() => commandMatches()[commandIndex()]);
+  // Keep the selection inside the filtered list as the query narrows.
+  createEffect(() => {
+    const count = commandMatches().length;
+    if (count === 0) {
+      if (commandIndex() !== 0) {
+        setCommandIndex(0);
+      }
+      return;
+    }
+    if (commandIndex() >= count) {
+      setCommandIndex(count - 1);
+    }
+  });
   const sidebarVisible = createMemo(() => dimensions().width > SIDEBAR_BREAKPOINT);
   const editing = createMemo(() =>
     state().entries.some(
@@ -251,6 +291,7 @@ export function App(props: AppProps): JSX.Element {
   }
 
   function resetConversationView(): void {
+    promptHistory.reset();
     modifiedFileTracker.clear();
     setState(welcome(props.version));
     setUsage({ ...ZERO_USAGE });
@@ -316,6 +357,7 @@ export function App(props: AppProps): JSX.Element {
       textarea?.focus();
       return;
     }
+    promptHistory.reset();
     modifiedFileTracker.clear();
     setState(
       snapshot.messages.length > 0
@@ -480,6 +522,77 @@ export function App(props: AppProps): JSX.Element {
     if (pendingApproval() !== undefined || sessionPicker() !== undefined) {
       return;
     }
+    if (commandMatches().length > 0) {
+      if (key.name === "escape") {
+        key.preventDefault();
+        setCommandDismissed(true);
+        return;
+      }
+      if (
+        (key.name === "up" || key.name === "down") &&
+        !key.ctrl &&
+        !key.meta &&
+        !key.shift &&
+        !key.option &&
+        !key.super
+      ) {
+        key.preventDefault();
+        moveCommandSelection(key.name === "up" ? -1 : 1);
+        return;
+      }
+      if (key.name === "tab" && !key.ctrl && !key.meta) {
+        key.preventDefault();
+        if (key.shift) {
+          moveCommandSelection(-1);
+        } else {
+          acceptCommand(selectedCommand());
+        }
+        return;
+      }
+    }
+    // Up and Down browse prompt history from the edges of the composer, and
+    // otherwise fall through to the textarea's normal cursor movement.
+    if (
+      (key.name === "up" || key.name === "down") &&
+      textarea !== undefined &&
+      renderer.currentFocusedRenderable === textarea &&
+      !key.ctrl &&
+      !key.meta &&
+      !key.shift &&
+      !key.option &&
+      !key.super
+    ) {
+      const text = textarea.plainText;
+      const row = textarea.scrollY + textarea.visualCursor.visualRow;
+      if (key.name === "up") {
+        if (textarea.cursorOffset !== 0) {
+          if (row === 0) {
+            textarea.cursorOffset = 0;
+            key.preventDefault();
+          }
+        } else {
+          const previous = promptHistory.previous(text);
+          if (previous !== undefined) {
+            setPromptText(previous, "start");
+            key.preventDefault();
+          }
+        }
+      } else {
+        const end = measureEditText(text, { widthMethod: renderer.widthMethod });
+        if (textarea.cursorOffset !== end) {
+          if (row === Math.max(0, textarea.virtualLineCount - 1)) {
+            textarea.cursorOffset = end;
+            key.preventDefault();
+          }
+        } else {
+          const next = promptHistory.next(text);
+          if (next !== undefined) {
+            setPromptText(next, "end");
+            key.preventDefault();
+          }
+        }
+      }
+    }
     if (key.ctrl && key.name === "v") {
       key.preventDefault();
       void pasteClipboard();
@@ -623,14 +736,70 @@ export function App(props: AppProps): JSX.Element {
     }
   }
 
+  /** Recomputes the command suggestions whenever the composer text changes. */
+  function syncCommandToken(text: string): void {
+    const next = commandToken(text);
+    if (next === commandTokenValue()) {
+      return;
+    }
+    setCommandTokenValue(next);
+    setCommandIndex(0);
+    setCommandDismissed(false);
+  }
+
+  function moveCommandSelection(delta: number): void {
+    const total = commandMatches().length;
+    if (total === 0) {
+      return;
+    }
+    setCommandIndex((index) => (index + delta + total) % total);
+  }
+
+  /** Fills the composer with the chosen command without running it. */
+  function acceptCommand(command: SlashCommand | undefined): void {
+    if (command === undefined || textarea === undefined) {
+      return;
+    }
+    const text = `/${command.name}`;
+    textarea.setText(text);
+    setInputLines(1);
+    textarea.cursorOffset = measureEditText(text, { widthMethod: renderer.widthMethod });
+    setCommandTokenValue(command.name);
+    setCommandIndex(0);
+    setCommandDismissed(false);
+  }
+
+  /** Replaces the composer contents and moves the caret to the requested edge. */
+  function setPromptText(text: string, cursor: "start" | "end"): void {
+    if (textarea === undefined) {
+      return;
+    }
+    textarea.setText(text);
+    setInputLines(Math.min(6, Math.max(1, text.split("\n").length)));
+    textarea.cursorOffset =
+      cursor === "start" ? 0 : measureEditText(text, { widthMethod: renderer.widthMethod });
+    syncCommandToken(text);
+  }
+
   function handleSubmit(): void {
-    const text = textarea?.plainText.trim() ?? "";
+    let text = textarea?.plainText.trim() ?? "";
+    // Enter on a partial command runs the highlighted suggestion.
+    if (text.startsWith("/") && commandMatches().length > 0) {
+      const chosen = selectedCommand();
+      if (chosen !== undefined) {
+        text = `/${chosen.name}`;
+      }
+    }
     const images = attachments();
     if (text.length === 0 && images.length === 0) {
       return;
     }
+    promptHistory.append(text);
     textarea?.setText("");
     setInputLines(1);
+    setCommandTokenValue(undefined);
+    setCommandDismissed(false);
+    setCommandIndex(0);
 
     if (text === "/quit" || text === "/exit") {
       requestQuit();
@@ -657,7 +826,7 @@ export function App(props: AppProps): JSX.Element {
       setState((current) =>
         appendNotice(
           current,
-          `Unknown command ${text}. Try /help, /clear, /new, /sessions, or /quit.`,
+          `Unknown command ${text}. Try ${SLASH_COMMANDS.map((command) => `/${command.name}`).join(", ")}.`,
         ),
       );
       return;
@@ -730,6 +899,48 @@ export function App(props: AppProps): JSX.Element {
           flexShrink={0}
           marginX={TRANSCRIPT_PADDING_X}
         >
+          <Show when={commandMatches().length > 0}>
+            <box
+              flexDirection="column"
+              width="100%"
+              flexShrink={0}
+              backgroundColor={props.theme.element}
+              border={["left", "right"]}
+              borderColor={props.theme.border}
+              customBorderChars={LEFT_BORDER_CHARS}
+            >
+              <For each={commandMatches()}>
+                {(command, index) => {
+                  const active = (): boolean => index() === commandIndex();
+                  return (
+                    <box
+                      flexDirection="row"
+                      flexShrink={0}
+                      paddingLeft={1}
+                      paddingRight={1}
+                      backgroundColor={active() ? props.theme.primary : undefined}
+                    >
+                      <text
+                        fg={active() ? props.theme.bg : props.theme.fg}
+                        wrapMode="none"
+                        flexShrink={0}
+                      >
+                        {`/${command.name}`.padEnd(COMMAND_DISPLAY_WIDTH)}
+                      </text>
+                      <text
+                        fg={active() ? props.theme.bg : props.theme.muted}
+                        wrapMode="none"
+                        flexShrink={1}
+                        minWidth={0}
+                      >
+                        {command.description}
+                      </text>
+                    </box>
+                  );
+                }}
+              </For>
+            </box>
+          </Show>
           <box
             flexDirection="column"
             width="100%"
@@ -783,6 +994,7 @@ export function App(props: AppProps): JSX.Element {
               onContentChange={() => {
                 const text = textarea?.plainText ?? "";
                 setInputLines(Math.min(6, Math.max(1, text.split("\n").length)));
+                syncCommandToken(text);
               }}
               keyBindings={KEY_BINDINGS}
             />

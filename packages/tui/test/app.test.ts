@@ -1145,6 +1145,157 @@ describe("App", () => {
     }
   });
 
+  test("up and down arrows browse prompt history from the composer edges", async () => {
+    const { fakeController, renderApp } = await import("./app.render");
+    const { createPromptHistory } = await import("../src/history");
+    const setup = await renderApp(fakeController(), {
+      history: createPromptHistory({
+        persist: false,
+        entries: ["first prompt", "second prompt"],
+      }),
+    });
+    try {
+      await setup.flush();
+
+      setup.mockInput.pressArrow("up");
+      await setup.flush();
+      expect(setup.captureCharFrame()).toContain("second prompt");
+
+      setup.mockInput.pressArrow("up");
+      await setup.flush();
+      expect(setup.captureCharFrame()).toContain("first prompt");
+
+      // Recall puts the caret at the start, so Down first walks to the end of
+      // the composer before it browses forward (matching OpenCode).
+      setup.mockInput.pressKey("END");
+      setup.mockInput.pressArrow("down");
+      await setup.flush();
+      expect(setup.captureCharFrame()).toContain("second prompt");
+
+      setup.mockInput.pressArrow("down");
+      await setup.flush();
+      const restored = setup.captureCharFrame();
+      expect(restored).not.toContain("first prompt");
+      expect(restored).not.toContain("second prompt");
+
+      await setup.mockInput.typeText("my draft");
+      setup.mockInput.pressKey("HOME");
+      setup.mockInput.pressArrow("up");
+      await setup.flush();
+      expect(setup.captureCharFrame()).toContain("second prompt");
+
+      setup.mockInput.pressKey("END");
+      setup.mockInput.pressArrow("down");
+      await setup.flush();
+      expect(setup.captureCharFrame()).toContain("my draft");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("submitted prompts are recorded and recalled with up", async () => {
+    const { fakeController, renderApp } = await import("./app.render");
+    const { createPromptHistory } = await import("../src/history");
+    const history = createPromptHistory({ persist: false });
+    const setup = await renderApp(fakeController(), { history });
+    try {
+      await setup.mockInput.typeText("earlier question");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("Done."), { maxPasses: 60 });
+      await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 40 });
+
+      expect(history.entries).toEqual(["earlier question"]);
+      const editor = setup.renderer.currentFocusedEditor;
+      expect(editor?.plainText).toBe("");
+
+      setup.mockInput.pressArrow("up");
+      await setup.flush();
+      expect(editor?.plainText).toBe("earlier question");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("suggests slash commands and completes the highlighted one", async () => {
+    const { fakeController, renderApp } = await import("./app.render");
+    const setup = await renderApp(fakeController());
+    try {
+      await setup.mockInput.typeText("/ses");
+      const frame = await setup.waitForFrame(
+        (value) =>
+          value.includes("/sessions") && value.includes("Switch to a saved session"),
+        { maxPasses: 60 },
+      );
+      expect(frame).not.toContain("tab complete");
+      expect(frame).not.toContain("enter run");
+
+      setup.mockInput.pressTab();
+      await setup.flush();
+      expect(setup.renderer.currentFocusedEditor?.plainText).toBe("/sessions");
+
+      setup.mockInput.pressEnter();
+      const after = await setup.waitForFrame(
+        (value) => value.includes("no saved sessions yet"),
+        { maxPasses: 60 },
+      );
+      expect(after).not.toContain("Switch to a saved session");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("enter runs the highlighted suggestion for a partial command", async () => {
+    const { newSessionController, renderApp } = await import("./app.render");
+    const controller = newSessionController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/ne");
+      setup.mockInput.pressEnter();
+      await setup.flush();
+      expect(controller.resets).toBe(1);
+      expect(setup.captureCharFrame()).not.toContain("Unknown command");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("arrow keys move the slash-command selection", async () => {
+    const { newSessionController, renderApp } = await import("./app.render");
+    const controller = newSessionController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/");
+      await setup.waitForFrame((value) => value.includes("Show commands and key bindings"), {
+        maxPasses: 60,
+      });
+      setup.mockInput.pressArrow("down");
+      setup.mockInput.pressEnter();
+      await setup.flush();
+      expect(controller.resets).toBe(1);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("escape dismisses slash-command suggestions", async () => {
+    const { fakeController, renderApp } = await import("./app.render");
+    const setup = await renderApp(fakeController());
+    try {
+      await setup.mockInput.typeText("/ses");
+      await setup.waitForFrame((value) => value.includes("Switch to a saved session"), {
+        maxPasses: 60,
+      });
+      setup.mockInput.pressEscape();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await setup.flush();
+      const frame = setup.captureCharFrame();
+      expect(frame).not.toContain("Switch to a saved session");
+      expect(setup.renderer.currentFocusedEditor?.plainText).toBe("/ses");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
   test("/new is ignored while a turn is running", async () => {
     const { abortableController, renderApp } = await import("./app.render");
     const controller = abortableController();
