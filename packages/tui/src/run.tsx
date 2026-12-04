@@ -64,6 +64,7 @@ export async function runTui(options: TuiOptions): Promise<void> {
           theme={theme}
           version={options.version ?? "0.1.0"}
           onQuit={stop}
+          env={env}
           {...(treeSitterClient !== undefined ? { treeSitterClient } : {})}
         />
       ),

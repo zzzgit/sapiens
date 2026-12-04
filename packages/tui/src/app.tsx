@@ -6,6 +6,7 @@ import {
   Switch,
   createMemo,
   createSignal,
+  onCleanup,
 } from "solid-js";
 import {
   SyntaxStyle,
@@ -26,6 +27,8 @@ import {
   truncateOutput,
 } from "./format";
 import { buildSyntaxStyles, type Theme } from "./theme";
+import { createClipboard, type Clipboard } from "./clipboard";
+import { copySelection } from "./selection";
 import {
   appendError,
   appendNotice,
@@ -58,6 +61,7 @@ const HELP =
 
 const TRANSCRIPT_PADDING_X = 2;
 const BODY_INDENT = 3;
+const COPY_STATUS_MS = 1500;
 
 const LEFT_BORDER_CHARS = {
   topLeft: "",
@@ -96,6 +100,8 @@ export interface AppProps {
   version: string;
   onQuit: () => void;
   treeSitterClient?: TreeSitterClient;
+  env?: Record<string, string | undefined>;
+  clipboard?: Clipboard;
 }
 
 export function App(props: AppProps): JSX.Element {
@@ -106,6 +112,7 @@ export function App(props: AppProps): JSX.Element {
   const [inputLines, setInputLines] = createSignal(1);
   const [pendingApproval, setPendingApproval] = createSignal<PendingApproval>();
   const renderer = useRenderer();
+  const clipboard = props.clipboard ?? createClipboard(renderer, { env: props.env });
   const syntaxStyle = SyntaxStyle.fromStyles(
     buildSyntaxStyles(props.theme),
     renderer.nativeScene,
@@ -189,6 +196,42 @@ export function App(props: AppProps): JSX.Element {
     setState((current) => toggleAllTools(current));
   }
 
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let copyStatusBase: string | undefined;
+
+  function copyCurrentSelection(): void {
+    const result = copySelection(renderer, clipboard);
+    if (result === undefined || !clipboard.feedback) {
+      return;
+    }
+    const message =
+      result.status === "failed" ? "clipboard copy failed" : `copied ${result.chars} chars`;
+    if (copyTimer === undefined) {
+      copyStatusBase = status();
+    } else {
+      clearTimeout(copyTimer);
+    }
+    setStatus(message);
+    copyTimer = setTimeout(() => {
+      copyTimer = undefined;
+      const base = copyStatusBase ?? (busy() ? "working…" : "ready");
+      copyStatusBase = undefined;
+      setStatus((current) => (current === message ? base : current));
+    }, COPY_STATUS_MS);
+  }
+
+  const onSelection = (): void => {
+    copyCurrentSelection();
+  };
+  renderer.on("selection", onSelection);
+
+  onCleanup(() => {
+    renderer.off("selection", onSelection);
+    if (copyTimer !== undefined) {
+      clearTimeout(copyTimer);
+    }
+  });
+
   useKeyboard((key) => {
     if (key.eventType === "release") {
       return;
@@ -225,9 +268,15 @@ export function App(props: AppProps): JSX.Element {
       toggleTools();
       return;
     }
-    if (key.name === "escape" && busy()) {
-      key.preventDefault();
-      abortTurn();
+    if (key.name === "escape") {
+      if (busy()) {
+        key.preventDefault();
+        abortTurn();
+        return;
+      }
+      if (renderer.hasSelection) {
+        renderer.clearSelection();
+      }
     }
   });
 

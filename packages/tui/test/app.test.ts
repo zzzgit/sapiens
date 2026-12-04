@@ -1,7 +1,38 @@
 import { describe, expect, test } from "bun:test";
+import type { TestRendererSetup } from "@opentui/core/testing";
 import { ensureSolidTransformPlugin } from "@opentui/solid/bun-plugin";
 
 ensureSolidTransformPlugin();
+
+async function dragNeedle(
+  setup: TestRendererSetup,
+  frame: string,
+  needle: string,
+  length = needle.length,
+): Promise<void> {
+  const lines = frame.split("\n");
+  const row = lines.findIndex((line) => line.includes(needle));
+  if (row < 0) {
+    throw new Error(`frame does not contain ${needle}`);
+  }
+  const col = lines[row]!.indexOf(needle);
+  await setup.mockMouse.drag(col, row, col + length, row);
+  await setup.flush();
+}
+
+async function renderDoneConversation(
+  controller: import("./app.render").FakeController,
+  clipboard: import("./app.render").CaptureClipboard,
+): Promise<{ setup: TestRendererSetup; frame: string }> {
+  const { renderApp } = await import("./app.render");
+  const setup = await renderApp(controller, { clipboard });
+  await setup.mockInput.typeText("inspect src");
+  setup.mockInput.pressEnter();
+  await setup.waitFor(() => controller.prompts.length > 0);
+  const frame = await setup.waitForFrame((value) => value.includes("Done."), { maxPasses: 60 });
+  await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 40 });
+  return { setup, frame };
+}
 
 describe("App", () => {
   test("renders the status, transcript, and input hints", async () => {
@@ -218,4 +249,137 @@ describe("App", () => {
     expect(tool!.bg.equals(parseColor(panel!))).toBe(true);
   });
 
+  test("copies the transcript selection on mouse up", async () => {
+    const { captureClipboard, fakeController } = await import("./app.render");
+    const clipboard = captureClipboard();
+    const { setup, frame } = await renderDoneConversation(fakeController(), clipboard);
+    try {
+      await dragNeedle(setup, frame, "Done.");
+      expect(clipboard.writes).toEqual(["Done."]);
+      expect(setup.captureCharFrame()).toContain("copied 5 chars");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("copies a selection inside the input box", async () => {
+    const { captureClipboard, fakeController, renderApp } = await import("./app.render");
+    const clipboard = captureClipboard();
+    const setup = await renderApp(fakeController(), { clipboard });
+    try {
+      await setup.mockInput.typeText("hello world");
+      await setup.flush();
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("hello world");
+      await dragNeedle(setup, frame, "hello world", 5);
+      expect(clipboard.writes).toEqual(["hello "]);
+      expect(setup.captureCharFrame()).toContain("copied 6 chars");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("copies without a local toast when nested (Herdr)", async () => {
+    const { captureClipboard, fakeController } = await import("./app.render");
+    const clipboard = captureClipboard({ feedback: false });
+    const { setup, frame } = await renderDoneConversation(fakeController(), clipboard);
+    try {
+      await dragNeedle(setup, frame, "Done.");
+      expect(clipboard.writes).toEqual(["Done."]);
+      const after = setup.captureCharFrame();
+      expect(after).not.toContain("copied");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("reports a failed clipboard write", async () => {
+    const { captureClipboard, fakeController } = await import("./app.render");
+    const clipboard = captureClipboard({ status: "failed" });
+    const { setup, frame } = await renderDoneConversation(fakeController(), clipboard);
+    try {
+      await dragNeedle(setup, frame, "Done.");
+      expect(setup.captureCharFrame()).toContain("clipboard copy failed");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("Esc clears a selection while idle", async () => {
+    const { captureClipboard, fakeController } = await import("./app.render");
+    const clipboard = captureClipboard();
+    const { setup, frame } = await renderDoneConversation(fakeController(), clipboard);
+    try {
+      await dragNeedle(setup, frame, "Done.");
+      expect(setup.renderer.hasSelection).toBe(true);
+      setup.mockInput.pressEscape();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await setup.flush();
+      expect(setup.renderer.hasSelection).toBe(false);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("Ctrl-C with a selection does not copy while idle", async () => {
+    const { captureClipboard, fakeController } = await import("./app.render");
+    const clipboard = captureClipboard();
+    const { setup, frame } = await renderDoneConversation(fakeController(), clipboard);
+    try {
+      await dragNeedle(setup, frame, "Done.");
+      expect(clipboard.writes).toHaveLength(1);
+      setup.mockInput.pressCtrlC();
+      await setup.flush();
+      expect(clipboard.writes).toHaveLength(1);
+      expect(setup.captureCharFrame()).toContain("press Ctrl-D to quit");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("Ctrl-C with a selection aborts a busy turn instead of copying", async () => {
+    const { abortableController, captureClipboard, renderApp } = await import("./app.render");
+    const clipboard = captureClipboard();
+    const controller = abortableController();
+    const setup = await renderApp(controller, { clipboard });
+    try {
+      await setup.mockInput.typeText("one");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.prompts.length === 1);
+      const first = await setup.waitForFrame((value) => value.includes("First done."), {
+        maxPasses: 60,
+      });
+      await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 40 });
+
+      await dragNeedle(setup, first, "First done.");
+      expect(clipboard.writes).toHaveLength(1);
+      setup.mockInput.pressCtrlC();
+      await setup.flush();
+      expect(clipboard.writes).toHaveLength(1);
+      const idleFrame = setup.captureCharFrame();
+      expect(idleFrame).toContain("press Ctrl-D to quit");
+
+      const promptRow = idleFrame
+        .split("\n")
+        .findIndex((line) => line.includes("Ask sapiens to inspect the workspace"));
+      await setup.mockMouse.click(6, promptRow);
+      await setup.flush();
+      await setup.mockInput.typeText("two");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.prompts.length === 2);
+      const second = await setup.waitForFrame((value) => value.includes("Second turn."), {
+        maxPasses: 60,
+      });
+      await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 40 });
+
+      await dragNeedle(setup, second, "Second turn.");
+      expect(clipboard.writes).toHaveLength(2);
+      setup.mockInput.pressCtrlC();
+      await setup.waitFor(() => controller.aborts === 1);
+      await setup.flush();
+      expect(clipboard.writes).toHaveLength(2);
+    } finally {
+      await setup.dispose();
+    }
+  });
 });

@@ -5,6 +5,7 @@ import type { CapturedFrame, TreeSitterClient } from "@opentui/core";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
 import { App } from "../src/app";
+import type { Clipboard, ClipboardStatus } from "../src/clipboard";
 import { resolveTheme } from "../src/theme";
 import type { TuiController, TuiUsage } from "../src/types";
 
@@ -508,20 +509,54 @@ export function approvalController(): ApprovalController {
   };
 }
 
-function app(controller: TuiController, treeSitterClient?: TreeSitterClient) {
+export interface AppTestOptions {
+  treeSitterClient?: TreeSitterClient;
+  clipboard?: Clipboard;
+  env?: Record<string, string | undefined>;
+}
+
+export interface CaptureClipboard extends Clipboard {
+  writes: string[];
+  status: ClipboardStatus;
+}
+
+export function captureClipboard(
+  options: { feedback?: boolean; status?: ClipboardStatus } = {},
+): CaptureClipboard {
+  const writes: string[] = [];
+  return {
+    writes,
+    feedback: options.feedback ?? true,
+    status: options.status ?? "terminal",
+    write(text: string) {
+      writes.push(text);
+      return this.status;
+    },
+  };
+}
+
+function app(controller: TuiController, options: AppTestOptions = {}) {
   return (
     <App
       controller={controller}
       theme={resolveTheme("dark", {})}
       version="0.1.0"
       onQuit={() => {}}
-      {...(treeSitterClient !== undefined ? { treeSitterClient } : {})}
+      {...(options.treeSitterClient !== undefined
+        ? { treeSitterClient: options.treeSitterClient }
+        : {})}
+      {...(options.clipboard !== undefined ? { clipboard: options.clipboard } : {})}
+      {...(options.env !== undefined ? { env: options.env } : {})}
     />
   );
 }
 
-export async function renderApp(controller: TuiController): Promise<TestRendererSetup> {
-  const setup = await testRender(() => app(controller), { width: 80, height: 32, exitOnCtrlC: false });
+export async function renderApp(
+  controller: TuiController,
+  options: AppTestOptions = {},
+  size: { width: number; height: number } = { width: 80, height: 32 },
+): Promise<TestRendererSetup> {
+  const setup = await testRender(() => app(controller, options), { ...size, exitOnCtrlC: false });
   await setup.flush();
   return setup;
 }
@@ -682,7 +717,7 @@ async function renderMarkdownResult(
   controller: FakeController,
   treeSitterClient?: TreeSitterClient,
 ): Promise<{ frame: string; spans: CapturedFrame }> {
-  const setup = await testRender(() => app(controller, treeSitterClient), {
+  const setup = await testRender(() => app(controller, { treeSitterClient }), {
     width: 80,
     height: 40,
   });
