@@ -140,7 +140,7 @@ describe("runCli", () => {
 
     const version = memoryIo();
     expect(await runCli(["--version"], version.io)).toBe(0);
-    expect(version.stdout()).toBe("sapiens 0.1.0\n");
+    expect(version.stdout()).toBe("sapiens 0.2.1\n");
   });
 
   test("fails closed when no provider is configured", async () => {
@@ -195,7 +195,7 @@ describe("runCli", () => {
     expect(launched!.controller.model.id).toBe("anthropic/claude-sonnet-4");
     expect(launched!.controller.model.provider).toBe("anthropic");
     expect(launched!.controller.sessionId).toMatch(/^[0-9a-f-]{8}$/);
-    expect(launched!.version).toBe("0.1.0");
+    expect(launched!.version).toBe("0.2.1");
   });
 
   test("resumes a requested session id in the TUI", async () => {
