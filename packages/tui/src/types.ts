@@ -45,6 +45,7 @@ export interface TuiTurnResult {
   text: string;
   stopReason: string;
   usage: TuiUsage;
+  title?: string;
 }
 
 export interface TuiController {
@@ -52,6 +53,7 @@ export interface TuiController {
   readonly cwd: string;
   readonly sessionId: string;
   readonly branch?: string;
+  readonly title?: string;
   turn(request: TuiTurnRequest): Promise<TuiTurnResult>;
 }
 

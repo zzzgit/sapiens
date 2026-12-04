@@ -3,6 +3,8 @@ import type { SapiensConfig } from "@sapiens/config";
 import {
   FileSessionStore,
   PermissionEngine,
+  generateSessionTitle,
+  readSessionTitle,
   runAgent,
   type AgentMessage,
   type AgentResponseMessage,
@@ -48,6 +50,7 @@ export class InteractiveSession implements TuiController {
   readonly cwd: string;
   readonly sessionId: string;
   readonly branch?: string;
+  title?: string;
 
   private readonly config: SapiensConfig;
   private readonly modelInfo: ModelInfo;
@@ -74,6 +77,7 @@ export class InteractiveSession implements TuiController {
       ...(options.version !== undefined ? { version: options.version } : {}),
     });
     this.sessionId = this.store.id;
+    this.title = readSessionTitle(this.sessionId, { env: options.env });
     this.messages = [...(options.messages ?? [])];
     this.languageModel = createLanguageModel(options.modelInfo, {
       config: options.config,
@@ -93,6 +97,15 @@ export class InteractiveSession implements TuiController {
   async turn(request: TuiTurnRequest): Promise<TuiTurnResult> {
     const user: AgentMessage = { role: "user", content: request.prompt };
     this.store.appendMessage(user);
+
+    const titlePromise =
+      this.title === undefined
+        ? generateSessionTitle({
+            model: this.languageModel,
+            prompt: request.prompt,
+            signal: request.signal,
+          }).catch(() => undefined)
+        : undefined;
 
     const result = await runAgent({
       messages: [...this.messages, user],
@@ -127,6 +140,17 @@ export class InteractiveSession implements TuiController {
       usage: result.usage,
     });
 
-    return { text: result.text, stopReason: result.stopReason, usage: result.usage };
+    const title = titlePromise !== undefined ? await titlePromise : undefined;
+    if (title !== undefined) {
+      this.title = title;
+      this.store.setTitle(title);
+    }
+
+    return {
+      text: result.text,
+      stopReason: result.stopReason,
+      usage: result.usage,
+      ...(title !== undefined ? { title } : {}),
+    };
   }
 }

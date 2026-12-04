@@ -37,6 +37,12 @@ export {
 } from "./permissions";
 export { buildSystemPrompt, type SystemPromptOptions } from "./prompt";
 export {
+  generateSessionTitle,
+  TITLE_MAX_LENGTH,
+  TITLE_SYSTEM_PROMPT,
+  type GenerateSessionTitleOptions,
+} from "./title";
+export {
   createFileSessionStore,
   FileSessionStore,
   generateSessionId,
@@ -44,6 +50,7 @@ export {
   listSessionIds,
   readSessionMessages,
   readSessionRecords,
+  readSessionTitle,
   resolveSessionsDirectory,
   sessionFilePath,
   SESSION_FILE_EXTENSION,

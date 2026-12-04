@@ -15,6 +15,7 @@ export interface SessionMetadata {
   model: string;
   provider: string;
   version?: string;
+  title?: string;
 }
 
 export interface SessionHeader extends SessionMetadata {
@@ -23,6 +24,7 @@ export interface SessionHeader extends SessionMetadata {
 
 export type SessionRecord =
   | SessionHeader
+  | { type: "title"; at: string; title: string }
   | { type: "message"; at: string; message: AgentMessage }
   | { type: "context"; at: string; messages: AgentMessage[] }
   | { type: "permission"; at: string; audit: PermissionAudit }
@@ -129,6 +131,21 @@ export function readSessionRecords(
   return records;
 }
 
+export function readSessionTitle(
+  id: string,
+  options: SessionLocationOptions = {},
+): string | undefined {
+  let title: string | undefined;
+  for (const record of readSessionRecords(id, options)) {
+    if (record.type === "session" && record.title !== undefined) {
+      title = record.title;
+    } else if (record.type === "title") {
+      title = record.title;
+    }
+  }
+  return title;
+}
+
 export function readSessionMessages(
   id: string,
   options: SessionLocationOptions = {},
@@ -203,6 +220,10 @@ export class FileSessionStore {
 
   appendAudit(audit: PermissionAudit): void {
     this.append({ type: "permission", at: new Date().toISOString(), audit });
+  }
+
+  setTitle(title: string): void {
+    this.append({ type: "title", at: new Date().toISOString(), title });
   }
 
   appendTurn(turn: {

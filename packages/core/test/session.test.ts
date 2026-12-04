@@ -8,6 +8,7 @@ import {
   listSessionIds,
   readSessionMessages,
   readSessionRecords,
+  readSessionTitle,
   sessionFilePath,
 } from "../src/index";
 
@@ -74,6 +75,23 @@ describe("FileSessionStore", () => {
     expect(readSessionMessages("session1", options)).toEqual([
       { role: "user", content: "hello" },
     ]);
+  });
+
+  test("persists and replaces the generated session title", () => {
+    const options = location(makeTempDir());
+    const store = new FileSessionStore({
+      ...options,
+      id: "titled",
+      cwd: "/work",
+      model: "m",
+      provider: "mock",
+    });
+
+    expect(readSessionTitle("titled", options)).toBeUndefined();
+    store.setTitle("Investigate login bug");
+    expect(readSessionTitle("titled", options)).toBe("Investigate login bug");
+    store.setTitle("Login bug follow-up");
+    expect(readSessionTitle("titled", options)).toBe("Login bug follow-up");
   });
 
   test("replaces replayed messages with the latest compacted context", () => {
