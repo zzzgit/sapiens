@@ -102,5 +102,8 @@ export type {
   AgentResponseMessage,
   AgentResult,
   AgentRunOptions,
+  AgentSteering,
+  AgentSteeringInput,
+  AgentSteeringOutcome,
   AgentStopReason,
 } from "./types";

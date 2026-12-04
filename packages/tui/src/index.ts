@@ -9,6 +9,8 @@ export type {
   TuiPricing,
   TuiSessionSnapshot,
   TuiSessionSummary,
+  TuiSteerRequest,
+  TuiSteerResult,
   TuiThemeChoice,
   TuiTurnRequest,
   TuiTurnResult,

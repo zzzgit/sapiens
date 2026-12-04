@@ -109,7 +109,98 @@ describe("App", () => {
       expect(frame).toContain("working…");
       expect(frame).toContain("esc interrupt");
     } finally {
-      setup.mockInput.pressEscape();
+      setup.mockInput.pressCtrlC();
+      await setup.dispose();
+    }
+  });
+
+  test("injects input submitted during a turn at the next step boundary", async () => {
+    const { steeringController, renderApp } = await import("./app.render");
+    const controller = steeringController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("start work");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("working…"), { maxPasses: 60 });
+
+      await setup.mockInput.typeText("use tabs");
+      setup.mockInput.pressEnter();
+      const queued = await setup.waitForFrame(
+        (value) => value.includes("queued — injects between tool steps"),
+        { maxPasses: 60 },
+      );
+      // The transcript waits for the step boundary instead of splitting the
+      // in-flight response.
+      expect(queued).not.toContain("use tabs");
+      expect(controller.steered.map((steer) => steer.prompt)).toEqual(["use tabs"]);
+
+      controller.deliverSteering();
+      const delivered = await setup.waitForFrame(
+        (value) =>
+          value.includes("use tabs") && !value.includes("injects between tool steps"),
+        { maxPasses: 60 },
+      );
+      expect(delivered).toContain("use tabs");
+
+      controller.release();
+      await setup.waitForFrame((value) => value.includes("Done."), { maxPasses: 60 });
+      expect(controller.prompts).toEqual(["start work"]);
+    } finally {
+      controller.release();
+      await setup.dispose();
+    }
+  });
+
+  test("queues a follow-up when the turn ends before injection", async () => {
+    const { steeringController, renderApp } = await import("./app.render");
+    const controller = steeringController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("start work");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("working…"), { maxPasses: 60 });
+
+      await setup.mockInput.typeText("use tabs");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.steered.length > 0);
+
+      controller.rejectSteering("finished");
+      await setup.waitForFrame((value) => value.includes("queued as a follow-up"), {
+        maxPasses: 60,
+      });
+
+      controller.release();
+      await setup.waitFor(() => controller.prompts.length === 2);
+      expect(controller.prompts).toEqual(["start work", "use tabs"]);
+    } finally {
+      controller.release();
+      await setup.dispose();
+    }
+  });
+
+  test("restores a queued message and does not send it after an interrupt", async () => {
+    const { steeringController, renderApp } = await import("./app.render");
+    const controller = steeringController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("start work");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("working…"), { maxPasses: 60 });
+
+      await setup.mockInput.typeText("use tabs");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.steered.length > 0);
+
+      setup.mockInput.pressCtrlC();
+      await setup.waitForFrame((value) => value.includes("interrupted"), {
+        maxPasses: 60,
+      });
+      await setup.flush();
+
+      expect(controller.prompts).toEqual(["start work"]);
+      expect(setup.captureCharFrame()).toContain("use tabs");
+    } finally {
+      controller.release();
       await setup.dispose();
     }
   });
@@ -341,6 +432,13 @@ describe("App", () => {
       setup.mockInput.pressEnter();
       await setup.waitFor(() => controller.prompts.length === 2);
       setup.mockInput.pressEscape();
+      await setup.flush();
+      expect(controller.aborts).toBe(0);
+      expect(setup.captureCharFrame()).toContain("press esc again to interrupt");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      setup.mockInput.pressEscape();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await setup.flush();
       await setup.waitFor(() => controller.aborts === 1);
 
       const frame = await setup.waitForFrame((value) => value.includes("interrupted"), {
@@ -554,7 +652,7 @@ describe("App", () => {
       expect(promptRow(idle)).toBeGreaterThanOrEqual(0);
       expect(promptRow(busy)).toBe(promptRow(idle));
     } finally {
-      setup.mockInput.pressEscape();
+      setup.mockInput.pressCtrlC();
       await setup.dispose();
     }
   });

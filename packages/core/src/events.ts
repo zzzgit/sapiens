@@ -24,6 +24,7 @@ export interface AgentEvents {
     approved: boolean;
     message?: string;
   };
+  "steering.delivered": { id: string; step: number };
   "tool.start": { id: string; name: string; input: unknown };
   "tool.end": {
     id: string;

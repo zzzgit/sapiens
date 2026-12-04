@@ -15,6 +15,7 @@ import {
   userMessage,
   type AgentMessage,
   type AgentResponseMessage,
+  type AgentSteering,
 } from "@sapiens/core";
 import { createLanguageModel, type ModelInfo } from "@sapiens/providers";
 import { createToolRegistry, selectTools } from "@sapiens/tools";
@@ -24,6 +25,8 @@ import type {
   TuiPermissionChoice,
   TuiSessionSnapshot,
   TuiSessionSummary,
+  TuiSteerRequest,
+  TuiSteerResult,
   TuiTurnRequest,
   TuiTurnResult,
 } from "@sapiens/tui";
@@ -82,6 +85,7 @@ export class InteractiveSession implements TuiController {
   private permissions: PermissionEngine;
   private herdr: HerdrReporter;
   private messages: AgentMessage[];
+  private steering: AgentSteering | undefined;
 
   constructor(options: InteractiveSessionOptions) {
     this.config = options.config;
@@ -234,6 +238,23 @@ export class InteractiveSession implements TuiController {
     this.permissions.reply(id, choice, message);
   }
 
+  async steer(request: TuiSteerRequest): Promise<TuiSteerResult> {
+    const steering = this.steering;
+    if (steering === undefined) {
+      return { delivered: false, reason: "idle" };
+    }
+    const outcome = await steering.steer({
+      id: request.id,
+      prompt: request.prompt,
+      ...(request.images !== undefined
+        ? { images: request.images.map(({ mimeType, data }) => ({ mimeType, data })) }
+        : {}),
+    });
+    return outcome.type === "delivered"
+      ? { delivered: true, step: outcome.step }
+      : { delivered: false, reason: outcome.reason };
+  }
+
   async turn(request: TuiTurnRequest): Promise<TuiTurnResult> {
     this.herdr.report("working");
     const stopBlocked = request.events.on("permission.request", (event) => {
@@ -249,6 +270,7 @@ export class InteractiveSession implements TuiController {
     } finally {
       stopBlocked();
       stopWorking();
+      this.steering = undefined;
       this.herdr.report("idle");
     }
   }
@@ -263,6 +285,9 @@ export class InteractiveSession implements TuiController {
   private async runTurn(request: TuiTurnRequest): Promise<TuiTurnResult> {
     const user = userMessage(request.prompt, request.images ?? []);
     this.store.appendMessage(user);
+    // Keep the prompt in memory even when the turn is aborted, so the next
+    // turn still sees the conversation context.
+    this.messages.push(user);
 
     const titlePromise =
       this.title === undefined && request.prompt.trim().length > 0
@@ -274,7 +299,7 @@ export class InteractiveSession implements TuiController {
         : undefined;
 
     const result = await runAgent({
-      messages: [...this.messages, user],
+      messages: [...this.messages],
       model: this.languageModel,
       modelInfo: this.modelInfo,
       config: this.config,
@@ -284,6 +309,9 @@ export class InteractiveSession implements TuiController {
       events: request.events,
       permissions: this.permissions,
       interactive: true,
+      onSteeringReady: (steering) => {
+        this.steering = steering;
+      },
     });
 
     if (result.context !== undefined) {
@@ -292,10 +320,10 @@ export class InteractiveSession implements TuiController {
     } else {
       const response: AgentResponseMessage[] | undefined = result.messages;
       if (response !== undefined && response.length > 0) {
-        this.messages.push(user, ...response);
+        this.messages.push(...response);
         this.store.appendMessages(response);
       } else if (result.stopReason === "model" && result.text.length > 0) {
-        this.messages.push(user, { role: "assistant", content: result.text });
+        this.messages.push({ role: "assistant", content: result.text });
         this.store.appendMessage({ role: "assistant", content: result.text });
       }
     }

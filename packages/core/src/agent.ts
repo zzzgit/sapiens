@@ -9,6 +9,7 @@ import {
   type ToolRegistry,
 } from "@sapiens/tools";
 import {
+  experimental_createSteering,
   stepCountIs,
   streamText,
   tool,
@@ -21,12 +22,14 @@ import { EventBus, type AgentEvents } from "./events";
 import { loadProjectInstructions } from "./instructions";
 import { PermissionEngine, type PermissionRequest } from "./permissions";
 import { buildSystemPrompt } from "./prompt";
-import type {
-  AgentMessage,
-  AgentResponseMessage,
-  AgentResult,
-  AgentRunOptions,
-  AgentStopReason,
+import {
+  userMessage,
+  type AgentMessage,
+  type AgentResponseMessage,
+  type AgentResult,
+  type AgentRunOptions,
+  type AgentSteering,
+  type AgentStopReason,
 } from "./types";
 
 export const DOOM_LOOP_THRESHOLD = 3;
@@ -705,11 +708,23 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
       : { messages: workingMessages ?? [] };
 
   function buildContext(
+    steps: readonly StepResult<ToolSet>[] | undefined,
     response: readonly AgentResponseMessage[] | undefined,
     fallbackText: string,
   ): AgentMessage[] | undefined {
-    if (!contextChanged || workingMessages === undefined) {
+    const steered = steps?.some((step) => (step.experimental_steeringMessages?.length ?? 0) > 0);
+    if ((!contextChanged && steered !== true) || workingMessages === undefined) {
       return undefined;
+    }
+    if (steered === true && steps !== undefined) {
+      // Keep steering messages in the step that received them so a later turn
+      // replays the injection at the right position in the history.
+      const messages = [...workingMessages];
+      for (const step of steps) {
+        messages.push(...(step.experimental_steeringMessages ?? []));
+        messages.push(...step.response.messages);
+      }
+      return messages;
     }
     if (response !== undefined && response.length > 0) {
       return [...workingMessages, ...response];
@@ -722,6 +737,21 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
 
   const instructions =
     options.config.instructions === false ? undefined : loadProjectInstructions(options.cwd);
+
+  const steering =
+    options.onSteeringReady !== undefined ? experimental_createSteering() : undefined;
+  if (steering !== undefined) {
+    const handle: AgentSteering = {
+      async steer({ id, prompt, images = [] }) {
+        const outcome = await steering.steer(userMessage(prompt, images), { id });
+        if (outcome.type === "delivered") {
+          return { type: "delivered", id: outcome.id, step: outcome.stepNumber + 1 };
+        }
+        return { type: "not-delivered", id: outcome.id, reason: outcome.reason };
+      },
+    };
+    options.onSteeringReady?.(handle);
+  }
 
   try {
     const result = streamText({
@@ -737,6 +767,7 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
       tools,
       stopWhen: [stepCountIs(maxSteps), doomLoopStop],
       abortSignal: options.signal,
+      ...(steering !== undefined ? { experimental_steering: steering } : {}),
       maxRetries: options.maxRetries ?? 2,
       onError: ({ error }) => {
         events.emit("error", { message: errorMessage(error), fatal: false });
@@ -759,6 +790,10 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
         }
         case "reasoning-delta": {
           events.emit("reasoning.delta", { text: part.text });
+          break;
+        }
+        case "steering-message": {
+          events.emit("steering.delivered", { id: part.id, step: part.stepNumber + 1 });
           break;
         }
         case "finish-step": {
@@ -834,7 +869,14 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
       // Aborted or failed streams may not have a complete response to replay.
     }
 
-    const context = buildContext(responseMessages, finalText);
+    let steps: readonly StepResult<ToolSet>[] | undefined;
+    try {
+      steps = await result.steps;
+    } catch {
+      // Aborted or failed streams may not have complete step records.
+    }
+
+    const context = buildContext(steps, responseMessages, finalText);
     return finish(events, {
       text: finalText,
       steps: stepCount,
@@ -848,7 +890,7 @@ export async function runAgent(options: AgentRunOptions): Promise<AgentResult> {
     const wasAborted = options.signal?.aborted === true;
     const message = fatalErrorMessage(error);
     events.emit("error", { message, fatal: !wasAborted });
-    const context = buildContext(undefined, allText);
+    const context = buildContext(undefined, undefined, allText);
     const result: AgentResult = {
       text: allText,
       steps: stepCount,

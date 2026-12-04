@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Input submitted while a turn is running is now injected between agent steps
+  instead of waiting for the whole turn to finish. The status line shows it as
+  queued, and the user message enters the transcript only when the current step
+  and its tool calls complete, so streaming reasoning is not split. It stays in
+  the   session history at that point for later turns. If the turn ends before it
+  can be injected, the message falls back to an ordinary follow-up. Interrupting
+  a turn now restores any queued message to the composer instead of sending it,
+  and keeps the interrupted prompt in session history so the next turn has
+  context. Adds `steer` to `TuiController`, `onSteeringReady`/`AgentSteering` to
+  core, and the `steering.delivered` event; true interruption of the current step
+  is still out of scope.
 - The sidebar `Context` block pairs each token count with its detail instead of
   listing them separately: `1.7M, 1.7M cached` then `17k, 7.8k reasoning`. The
   redundant total-tokens row is gone (the total still shows in the status row

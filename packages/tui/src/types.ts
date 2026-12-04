@@ -48,6 +48,19 @@ export interface TuiTurnRequest {
   signal: AbortSignal;
 }
 
+/** A message injected into a running turn between tool steps. */
+export interface TuiSteerRequest {
+  id: string;
+  prompt: string;
+  images?: readonly TuiImageAttachment[];
+}
+
+export interface TuiSteerResult {
+  delivered: boolean;
+  step?: number;
+  reason?: string;
+}
+
 export interface TuiTurnResult {
   text: string;
   stopReason: string;
@@ -75,6 +88,12 @@ export interface TuiController {
   readonly branch?: string;
   readonly title?: string;
   turn(request: TuiTurnRequest): Promise<TuiTurnResult>;
+  /**
+   * Injects a message into the turn that is currently running. The message is
+   * delivered after the current step and its tool calls finish. Returns
+   * `delivered: false` when the turn ended before it could be injected.
+   */
+  steer?(request: TuiSteerRequest): Promise<TuiSteerResult>;
   /** Answers a pending permission request by id. */
   replyPermission?(id: string, choice: TuiPermissionChoice, message?: string): void;
   /**

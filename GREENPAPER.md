@@ -34,6 +34,7 @@ as settled.** All rows below are currently Confirmed.
 | Loop budget | 25 steps, then pause and ask | Confirmed |
 | Tool concurrency | Parallel reads, serialized mutations | Confirmed |
 | Steering | Deferred to post-v1 | Confirmed |
+| Queue / follow-up | Post-v1: inject input sent mid-turn at the next step boundary, without interrupting the step | Confirmed |
 | Non-goals | No Windows-first, web UI, cloud sync, multi-agent | Confirmed |
 | Process model | Single process in v1; daemon planned | Confirmed |
 | Packages | Bun workspace: core/tools/providers/config/cli/tui | Confirmed |
@@ -182,8 +183,13 @@ Stop conditions (configurable):
   structured `tool-result` errors; a permission denial returns a "denied" tool
   result (the model adapts) rather than aborting the turn; fatal auth/config
   errors abort with an actionable message.
-- **Interruption**: Ctrl-C aborts cleanly and persists partial state. Mid-turn
-  steering is deferred to post-v1 (input queues until the turn ends).
+- **Interruption**: Ctrl-C aborts cleanly and persists partial state. The
+  interrupted prompt stays in history, and any message waiting to be injected
+  is restored to the composer instead of being sent automatically. Mid-turn
+  steering is deferred to post-v1 (input queues until the turn ends). Queue /
+  follow-up is the post-v1 injection feature: input accepted while a turn runs
+  is delivered at the next step boundary, after the current step and its tool
+  calls finish, rather than interrupting the current step.
 
 Message model (mirrors opencode's "parts"):
 
@@ -755,6 +761,14 @@ v1 shipped **M0–M4.10**. **M5** and **M6** are the remaining milestones.
 
 Deferred to v2: `patch` and `task`/subagents. The `sapiens mini` front-end
 (split-footer, commit-on-complete native scrollback) ships post-v1.
+
+**Queue / follow-up (post-v1)**: accept input while a turn is running, show it
+as queued in the status line, and append it to the transcript at the next step
+boundary, after the current step and its tool calls finish. Delivered
+injections stay in the persisted history at the position they were sent; when
+a turn ends before delivery, the message falls back to an ordinary follow-up
+turn. If the turn is interrupted instead, the message is restored to the
+composer and not sent. Interrupting the current step remains out of scope.
 
 Each milestone ships with tests and a short changelog.
 

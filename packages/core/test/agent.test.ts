@@ -13,6 +13,7 @@ import {
   runAgent,
   buildSystemPrompt,
   type AgentEvents,
+  type AgentSteering,
 } from "../src/index";
 
 const tempDirs: string[] = [];
@@ -201,6 +202,49 @@ describe("runAgent", () => {
     expect(result.text).toBe("The file contains alpha.");
     expect(result.steps).toBe(2);
     expect(toolEvents).toEqual(["start:read", "end:read:false:true"]);
+  });
+
+  test("injects a steering message between tool steps", async () => {
+    const cwd = makeTempDir();
+    writeFileSync(join(cwd, "notes.txt"), "alpha\n", "utf8");
+    const events = new EventBus<AgentEvents>();
+    const delivered: { id: string; step: number }[] = [];
+    events.on("steering.delivered", (event) => delivered.push(event));
+
+    let steering: AgentSteering | undefined;
+    events.on("tool.start", () => {
+      void steering?.steer({ id: "steer-1", prompt: "Use British spelling." });
+    });
+
+    const model = mockModel([
+      toolCallResponse("call-1", "read", { path: "notes.txt" }),
+      textResponse("Updated."),
+    ]);
+    const result = await runAgent({
+      messages: [{ role: "user", content: "Read notes.txt" }],
+      model,
+      modelInfo,
+      config: config(),
+      tools: createToolRegistry([readTool]),
+      cwd,
+      events,
+      onSteeringReady: (handle) => {
+        steering = handle;
+      },
+    });
+
+    expect(delivered).toEqual([{ id: "steer-1", step: 2 }]);
+    expect(result.text).toBe("Updated.");
+    const secondPrompt = model.doStreamCalls[1]?.prompt ?? [];
+    expect(JSON.stringify(secondPrompt)).toContain("Use British spelling.");
+
+    const context = result.context ?? [];
+    const steerIndex = context.findIndex(
+      (message) => message.role === "user" && message.content === "Use British spelling.",
+    );
+    const toolIndex = context.findIndex((message) => message.role === "tool");
+    expect(steerIndex).toBeGreaterThan(toolIndex);
+    expect(context.at(-1)?.role).toBe("assistant");
   });
 
   test("stops at the configured step limit", async () => {

@@ -82,7 +82,7 @@ const KEY_BINDINGS: KeyBinding[] = [
 ];
 
 const HELP =
-  "Commands: /help · /clear · /new · /sessions · /quit. Type / for suggestions · Tab completes · Enter runs. Keys: Enter send · Shift+Enter newline · ↑/↓ prompt history · Ctrl-V attach image · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Session picker: ↑/↓ select · Enter switch · Ctrl-R rename · Ctrl-D/X delete. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
+  "Commands: /help · /clear · /new · /sessions · /quit. Type / for suggestions · Tab completes · Enter runs. Keys: Enter send · Enter while working injects between tool steps · Shift+Enter newline · ↑/↓ prompt history · Ctrl-V attach image · Esc twice interrupt · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Session picker: ↑/↓ select · Enter switch · Ctrl-R rename · Ctrl-D/X delete. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
 
 /** Both `/<name>` and its description share one row, padded like opencode's popup. */
 const COMMAND_DISPLAY_WIDTH =
@@ -93,6 +93,8 @@ const BODY_INDENT = 3;
 const SIDEBAR_WIDTH = 42;
 const SIDEBAR_BREAKPOINT = 120;
 const COPY_STATUS_MS = 1500;
+/** A second Esc within this window interrupts the running turn. */
+const ESC_ABORT_WINDOW_MS = 1500;
 const MAX_ATTACHMENTS = 5;
 
 const LEFT_BORDER_CHARS = {
@@ -166,7 +168,13 @@ export function App(props: AppProps): JSX.Element {
 
   let textarea: TextareaRenderable | undefined;
   let abortController: AbortController | undefined;
-  let queued: { text: string; images: readonly TuiImageAttachment[] } | undefined;
+  let abortArmedUntil = 0;
+  const followUps: { text: string; images: readonly TuiImageAttachment[] }[] = [];
+  const pendingSteers = new Map<
+    string,
+    { text: string; createdAt: number; images: readonly TuiImageAttachment[] }
+  >();
+  let steerSequence = 0;
   let quitWhenIdle = false;
   const approvalQueue: PendingApproval[] = [];
 
@@ -620,7 +628,14 @@ export function App(props: AppProps): JSX.Element {
     if (key.name === "escape") {
       if (busy()) {
         key.preventDefault();
-        abortTurn();
+        const now = Date.now();
+        if (now < abortArmedUntil) {
+          abortArmedUntil = 0;
+          abortTurn();
+        } else {
+          abortArmedUntil = now + ESC_ABORT_WINDOW_MS;
+          flashStatus("press esc again to interrupt");
+        }
         return;
       }
       if (renderer.hasSelection) {
@@ -628,6 +643,24 @@ export function App(props: AppProps): JSX.Element {
       }
     }
   });
+
+  /**
+   * Puts a message that was not delivered back into the composer instead of
+   * silently sending it after the user interrupted the turn.
+   */
+  function restoreQueued(text: string, images: readonly TuiImageAttachment[] = []): void {
+    if (textarea === undefined) {
+      return;
+    }
+    const current = textarea.plainText;
+    setPromptText(current.trim().length === 0 ? text : `${text}\n\n${current}`, "end");
+    if (images.length > 0) {
+      setAttachments((currentImages) =>
+        [...images, ...currentImages].slice(-MAX_ATTACHMENTS),
+      );
+    }
+    textarea.focus();
+  }
 
   async function send(
     text: string,
@@ -660,6 +693,18 @@ export function App(props: AppProps): JSX.Element {
     events.on("permission.result", (event) => {
       removeApproval(event.id);
     });
+    events.on("steering.delivered", (event) => {
+      const pending = pendingSteers.get(event.id);
+      pendingSteers.delete(event.id);
+      if (pending !== undefined) {
+        setState((current) =>
+          appendUser(current, pending.text, pending.createdAt, pending.images),
+        );
+      }
+      if (pendingApproval() === undefined) {
+        setStatus("working…");
+      }
+    });
     events.on("compaction", (event) => {
       if (event.error !== undefined) {
         update({ type: "notice", message: `[context] compaction failed: ${event.error}` });
@@ -681,6 +726,7 @@ export function App(props: AppProps): JSX.Element {
       }
     });
 
+    let interrupted = false;
     try {
       const result = await props.controller.turn({
         prompt: text,
@@ -688,6 +734,7 @@ export function App(props: AppProps): JSX.Element {
         events,
         signal: controller.signal,
       });
+      interrupted = result.stopReason === "aborted" || controller.signal.aborted;
       if (result.title !== undefined) {
         setTitle(result.title);
       }
@@ -713,11 +760,19 @@ export function App(props: AppProps): JSX.Element {
         setState((current) => appendNotice(current, "[stopped: repeated tool call detected]"));
       }
     } catch (error) {
+      interrupted = controller.signal.aborted;
       const message = error instanceof Error ? error.message : String(error);
       setState((current) => appendError(current, message));
     } finally {
       clearApprovals();
+      if (interrupted) {
+        for (const pending of pendingSteers.values()) {
+          restoreQueued(pending.text, pending.images);
+        }
+        pendingSteers.clear();
+      }
       abortController = undefined;
+      abortArmedUntil = 0;
       setBusy(false);
       setStatus("ready");
     }
@@ -728,8 +783,15 @@ export function App(props: AppProps): JSX.Element {
       return;
     }
 
-    const next = queued;
-    queued = undefined;
+    if (interrupted) {
+      for (const queued of followUps.splice(0)) {
+        restoreQueued(queued.text, queued.images);
+      }
+      textarea?.focus();
+      return;
+    }
+
+    const next = followUps.shift();
     textarea?.focus();
     if (next !== undefined) {
       void send(next.text, next.images);
@@ -833,8 +895,73 @@ export function App(props: AppProps): JSX.Element {
     }
     setAttachments([]);
     if (busy()) {
-      queued = { text, images };
+      void steerWhileBusy(text, images);
+      return;
+    }
+    void send(text, images);
+  }
+
+  /**
+   * While a turn is running, inject the submitted message at the next step
+   * boundary. When the turn has no steering channel (or ends first), fall back
+   * to sending it as an ordinary follow-up turn.
+   */
+  async function steerWhileBusy(
+    text: string,
+    images: readonly TuiImageAttachment[],
+  ): Promise<void> {
+    const steer = props.controller.steer?.bind(props.controller);
+    if (steer === undefined) {
+      followUps.push({ text, images });
       setStatus("queued — sends when this turn finishes");
+      return;
+    }
+
+    steerSequence += 1;
+    const id = `steer-${steerSequence}`;
+    pendingSteers.set(id, { text, createdAt: Date.now(), images });
+    // The user entry is appended by the delivered event, after the current
+    // step finishes, so an in-flight reasoning stream is not split.
+    setStatus("queued — injects between tool steps");
+
+    let delivered = false;
+    let reason: string | undefined;
+    try {
+      const outcome = await steer({
+        id,
+        prompt: text,
+        ...(images.length > 0 ? { images } : {}),
+      });
+      delivered = outcome.delivered;
+      reason = outcome.reason;
+    } catch (error) {
+      reason = error instanceof Error ? error.message : String(error);
+    }
+
+    if (delivered) {
+      // The delivered event appends the user entry at the step boundary.
+      return;
+    }
+
+    // A delivered event may have already consumed the pending entry.
+    if (!pendingSteers.delete(id)) {
+      return;
+    }
+    if (reason === "aborted") {
+      restoreQueued(text, images);
+      setState((current) =>
+        appendNotice(current, "[queued message restored after interrupt]"),
+      );
+      return;
+    }
+    if (busy()) {
+      followUps.push({ text, images });
+      setState((current) =>
+        appendNotice(
+          current,
+          `[not injected (${reason ?? "turn ended"}); queued as a follow-up]`,
+        ),
+      );
       return;
     }
     void send(text, images);

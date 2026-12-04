@@ -12,6 +12,8 @@ import type {
   TuiController,
   TuiImageAttachment,
   TuiPermissionChoice,
+  TuiSteerRequest,
+  TuiSteerResult,
   TuiTurnRequest,
   TuiUsage,
 } from "../src/types";
@@ -594,6 +596,91 @@ export function abortableController(): AbortableController {
         }
         signal.addEventListener("abort", finish, { once: true });
       });
+    },
+  };
+}
+
+export interface SteeringController extends FakeController {
+  readonly steered: TuiSteerRequest[];
+  deliverSteering(step?: number): void;
+  rejectSteering(reason?: string): void;
+  release(): void;
+}
+
+/** Holds a turn open until released so tests can inject input mid-turn. */
+export function steeringController(): SteeringController {
+  const prompts: string[] = [];
+  const steered: TuiSteerRequest[] = [];
+  const pending: {
+    request: TuiSteerRequest;
+    resolve: (result: TuiSteerResult) => void;
+  }[] = [];
+  let eventsRef: TuiTurnRequest["events"] | undefined;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  return {
+    prompts,
+    get steered() {
+      return steered;
+    },
+    release: () => release(),
+    model: { id: "mock/model", provider: "mock" },
+    cwd: "/tmp/project",
+    sessionId: "abc12345",
+    branch: "main",
+    async steer(request) {
+      steered.push(request);
+      return new Promise<TuiSteerResult>((resolve) => {
+        pending.push({ request, resolve });
+      });
+    },
+    deliverSteering(step = 2) {
+      for (const { request, resolve } of pending.splice(0)) {
+        eventsRef?.emit("steering.delivered", { id: request.id, step });
+        resolve({ delivered: true, step });
+      }
+    },
+    rejectSteering(reason = "finished") {
+      for (const { resolve } of pending.splice(0)) {
+        resolve({ delivered: false, reason });
+      }
+    },
+    async turn({ prompt, events, signal }) {
+      prompts.push(prompt);
+      eventsRef = events;
+      events.emit("step.start", { step: 1 });
+      events.emit("tool.start", {
+        id: "call-1",
+        name: "read",
+        input: { path: "src/index.ts" },
+      });
+      const aborted = new Promise<void>((resolve) => {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      await Promise.race([gate, aborted]);
+      if (signal.aborted) {
+        for (const { resolve } of pending.splice(0)) {
+          resolve({ delivered: false, reason: "aborted" });
+        }
+        return { text: "", stopReason: "aborted", usage: testUsage };
+      }
+      events.emit("tool.end", {
+        id: "call-1",
+        name: "read",
+        output: "1| hello",
+        durationMs: 8,
+        isError: false,
+      });
+      events.emit("text.delta", { text: "Done." });
+      events.emit("usage", testUsage);
+      return { text: "Done.", stopReason: "model", usage: testUsage };
     },
   };
 }
