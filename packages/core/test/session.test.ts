@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   FileSessionStore,
+  deleteSession,
   latestSessionId,
   listSessionIds,
   listSessions,
@@ -12,6 +13,7 @@ import {
   readSessionRecords,
   readSessionTitle,
   readSessionUsage,
+  renameSession,
   sessionFilePath,
 } from "../src/index";
 
@@ -116,6 +118,30 @@ describe("FileSessionStore", () => {
     expect(readSessionTitle("titled", options)).toBe("Investigate login bug");
     store.setTitle("Login bug follow-up");
     expect(readSessionTitle("titled", options)).toBe("Login bug follow-up");
+  });
+
+  test("renames and deletes saved sessions", () => {
+    const options = location(makeTempDir());
+    const store = new FileSessionStore({
+      ...options,
+      id: "editable",
+      cwd: "/work",
+      model: "m",
+      provider: "mock",
+    });
+    store.appendMessage({ role: "user", content: "hello" });
+    utimesSync(store.filePath, new Date(1_000), new Date(1_000));
+
+    renameSession("editable", "  Better title  ", options);
+    expect(readSessionTitle("editable", options)).toBe("Better title");
+    expect(statSync(store.filePath).mtimeMs).toBe(1_000);
+    expect(() => renameSession("missing", "Title", options)).toThrow(/not found/);
+    expect(() => renameSession("editable", "   ", options)).toThrow(/cannot be empty/);
+
+    expect(deleteSession("editable", options)).toBe(true);
+    expect(deleteSession("editable", options)).toBe(false);
+    expect(readSessionMessages("editable", options)).toEqual([]);
+    expect(listSessions(options)).toEqual([]);
   });
 
   test("replaces replayed messages with the latest compacted context", () => {

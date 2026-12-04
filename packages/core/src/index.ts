@@ -72,6 +72,7 @@ export {
 } from "./title";
 export {
   createFileSessionStore,
+  deleteSession,
   FileSessionStore,
   generateSessionId,
   latestSessionId,
@@ -82,6 +83,7 @@ export {
   readSessionRecords,
   readSessionTitle,
   readSessionUsage,
+  renameSession,
   resolveSessionsDirectory,
   sessionFilePath,
   SESSION_FILE_EXTENSION,

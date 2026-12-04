@@ -95,6 +95,10 @@ export interface TuiController {
    * it.
    */
   resumeSession?(id: string): TuiSessionSnapshot;
+  /** Deletes a saved session. */
+  deleteSession?(id: string): void;
+  /** Replaces the title of a saved session. */
+  renameSession?(id: string, title: string): void;
 }
 
 export interface TuiOptions {

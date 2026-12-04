@@ -825,7 +825,7 @@ describe("App", () => {
           value.includes("Sessions") &&
           value.includes("First task") &&
           value.includes("Second task") &&
-          value.includes("Search sessions"),
+          value.includes("Search from"),
         { maxPasses: 60 },
       );
       expect(list).toContain("↑↓ select");
@@ -868,6 +868,196 @@ describe("App", () => {
       });
       expect(controller.resumed).toEqual(["session-two"]);
       expect(frame).toContain("saved question session-two");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions keeps its height while filtering", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    const panelHeight = (frame: string): number => {
+      const lines = frame.split("\n");
+      const top = lines.findIndex((line) => line.includes("┌"));
+      const bottom = lines.findIndex((line) => line.includes("└"));
+      return bottom - top;
+    };
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      const initial = await setup.waitForFrame(
+        (value) => value.includes("First task") && value.includes("Second task"),
+        { maxPasses: 60 },
+      );
+      const height = panelHeight(initial);
+
+      await setup.mockInput.typeText("Second");
+      const filtered = await setup.waitForFrame(
+        (value) => value.includes("Second task") && !value.includes("First task"),
+        { maxPasses: 60 },
+      );
+      expect(panelHeight(filtered)).toBe(height);
+
+      await setup.mockInput.typeText("zzz");
+      const empty = await setup.waitForFrame((value) => value.includes("No matching sessions"), {
+        maxPasses: 60,
+      });
+      expect(panelHeight(empty)).toBe(height);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions renames the selected session", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First task"), { maxPasses: 60 });
+
+      setup.mockInput.pressKey("r", { ctrl: true });
+      await setup.waitForFrame((value) => value.includes("rename"), { maxPasses: 60 });
+      await setup.mockInput.typeText(" updated");
+      setup.mockInput.pressEnter();
+
+      const frame = await setup.waitForFrame((value) => value.includes("First task updated"), {
+        maxPasses: 60,
+      });
+      expect(frame).toContain("Sessions");
+      expect(controller.renamed).toEqual([
+        { id: "session-one", title: "First task updated" },
+      ]);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions deletes a session after a second ctrl-d", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First task"), { maxPasses: 60 });
+
+      setup.mockInput.pressKey("d", { ctrl: true });
+      await setup.waitForFrame((value) => value.includes("Press ctrl-d again to delete"), {
+        maxPasses: 60,
+      });
+      setup.mockInput.pressEscape();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await setup.waitForFrame((value) => !value.includes("Press ctrl-d again to delete"), {
+        maxPasses: 60,
+      });
+      expect(controller.deleted).toEqual([]);
+
+      setup.mockInput.pressKey("d", { ctrl: true });
+      await setup.waitForFrame((value) => value.includes("Press ctrl-d again to delete"), {
+        maxPasses: 60,
+      });
+      setup.mockInput.pressKey("d", { ctrl: true });
+
+      const frame = await setup.waitForFrame((value) => !value.includes("First task"), {
+        maxPasses: 60,
+      });
+      expect(frame).toContain("Second task");
+      expect(controller.deleted).toEqual(["session-one"]);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions accepts a rapid double ctrl-d", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First task"), { maxPasses: 60 });
+
+      setup.mockInput.pressKey("d", { ctrl: true });
+      setup.mockInput.pressKey("d", { ctrl: true });
+
+      await setup.waitForFrame((value) => !value.includes("First task"), { maxPasses: 60 });
+      expect(controller.deleted).toEqual(["session-one"]);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions confirms deletion with enter", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First task"), { maxPasses: 60 });
+
+      setup.mockInput.pressKey("d", { ctrl: true });
+      await setup.waitForFrame((value) => value.includes("Press ctrl-d again to delete"), {
+        maxPasses: 60,
+      });
+      setup.mockInput.pressEnter();
+
+      await setup.waitForFrame((value) => !value.includes("First task"), { maxPasses: 60 });
+      expect(controller.deleted).toEqual(["session-one"]);
+      expect(controller.resumed).toEqual([]);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions arms deletion with ctrl-x as a ctrl-d fallback", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First task"), { maxPasses: 60 });
+
+      setup.mockInput.pressKey("x", { ctrl: true });
+      await setup.waitForFrame((value) => value.includes("Press ctrl-d again to delete"), {
+        maxPasses: 60,
+      });
+      setup.mockInput.pressKey("x", { ctrl: true });
+
+      await setup.waitForFrame((value) => !value.includes("First task"), { maxPasses: 60 });
+      expect(controller.deleted).toEqual(["session-one"]);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("/sessions deleting the active session starts a fresh one", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController({ currentId: "session-one" });
+    let quits = 0;
+    const setup = await renderApp(controller, { onQuit: () => (quits += 1) });
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First task"), { maxPasses: 60 });
+
+      setup.mockInput.pressKey("d", { ctrl: true });
+      await setup.waitForFrame((value) => value.includes("Press ctrl-d again to delete"), {
+        maxPasses: 60,
+      });
+      setup.mockInput.pressKey("d", { ctrl: true });
+
+      const frame = await setup.waitForFrame(
+        (value) => !value.includes("Sessions") && !value.includes("First task"),
+        { maxPasses: 60 },
+      );
+      expect(frame).toContain("Sapiens");
+      expect(controller.deleted).toEqual(["session-one"]);
+      expect(quits).toBe(0);
     } finally {
       await setup.dispose();
     }

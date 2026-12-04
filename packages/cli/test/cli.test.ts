@@ -406,6 +406,55 @@ describe("InteractiveSession", () => {
       { role: "assistant", content: "earlier answer" },
     ]);
   });
+
+  test("renames and deletes saved sessions, rotating away from the active one", () => {
+    const cwd = makeTempDir();
+    const env = {
+      ANTHROPIC_API_KEY: "x",
+      XDG_CONFIG_HOME: join(cwd, ".config"),
+      SAPIENS_SESSIONS_DIR: join(cwd, ".sessions"),
+    };
+    for (const id of ["first123", "second12"]) {
+      const store = new FileSessionStore({
+        id,
+        env,
+        cwd,
+        model: "anthropic/claude-sonnet-4",
+        provider: "anthropic",
+      });
+      store.appendMessage({ role: "user", content: `question ${id}` });
+    }
+
+    const { config } = loadConfig({ cwd, env });
+    const session = new InteractiveSession({
+      config,
+      modelInfo: {
+        id: "anthropic/claude-sonnet-4",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        contextWindow: 200_000,
+        supportsTools: true,
+        supportsVision: true,
+      },
+      cwd,
+      env,
+    });
+    session.resumeSession("first123");
+
+    session.renameSession("second12", "Second renamed");
+    expect(session.listSessions().map((item) => item.title ?? item.id).sort()).toEqual([
+      "Second renamed",
+      "first123",
+    ]);
+
+    session.deleteSession("second12");
+    expect(session.listSessions().map((item) => item.id)).toEqual(["first123"]);
+
+    const previous = session.sessionId;
+    session.deleteSession("first123");
+    expect(session.sessionId).not.toBe(previous);
+    expect(session.listSessions()).toEqual([]);
+  });
 });
 
 describe("plain renderer", () => {

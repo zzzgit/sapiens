@@ -101,20 +101,33 @@ export function newSessionController(): NewSessionController {
 
 export interface SessionListController extends FakeController {
   readonly resumed: string[];
+  readonly deleted: string[];
+  readonly renamed: { id: string; title: string }[];
 }
 
 /** Lists two saved sessions and rebuilds a transcript when one is reopened. */
-export function sessionListController(): SessionListController {
+export function sessionListController(
+  options: { currentId?: string } = {},
+): SessionListController {
   const base = fakeController();
   const resumed: string[] = [];
-  const sessions = [
+  const deleted: string[] = [];
+  const renamed: { id: string; title: string }[] = [];
+  let sessions = [
     { id: "session-one", title: "First task", updatedAt: 2_000 },
     { id: "session-two", title: "Second task", updatedAt: 1_000 },
   ];
   return {
     ...base,
+    ...(options.currentId !== undefined ? { sessionId: options.currentId } : {}),
     get resumed() {
       return resumed;
+    },
+    get deleted() {
+      return deleted;
+    },
+    get renamed() {
+      return renamed;
     },
     listSessions() {
       return sessions;
@@ -131,6 +144,16 @@ export function sessionListController(): SessionListController {
           { role: "assistant", content: `Reopened ${session?.title ?? id}.` },
         ],
       };
+    },
+    deleteSession(id) {
+      deleted.push(id);
+      sessions = sessions.filter((session) => session.id !== id);
+    },
+    renameSession(id, title) {
+      renamed.push({ id, title });
+      sessions = sessions.map((session) =>
+        session.id === id ? { ...session, title } : session,
+      );
     },
   };
 }
@@ -627,6 +650,7 @@ export interface AppTestOptions {
   treeSitterClient?: TreeSitterClient;
   clipboard?: Clipboard;
   env?: Record<string, string | undefined>;
+  onQuit?: () => void;
 }
 
 export interface CaptureClipboard extends Clipboard {
@@ -662,7 +686,7 @@ function app(controller: TuiController, options: AppTestOptions = {}) {
       controller={controller}
       theme={resolveTheme("dark", {})}
       version="0.1.0"
-      onQuit={() => {}}
+      onQuit={options.onQuit ?? (() => {})}
       {...(options.treeSitterClient !== undefined
         ? { treeSitterClient: options.treeSitterClient }
         : {})}

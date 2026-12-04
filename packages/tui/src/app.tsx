@@ -72,7 +72,7 @@ const KEY_BINDINGS: KeyBinding[] = [
 ];
 
 const HELP =
-  "Commands: /help · /clear · /new · /sessions · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-V attach image · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
+  "Commands: /help · /clear · /new · /sessions · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-V attach image · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Session picker: ↑/↓ select · Enter switch · Ctrl-R rename · Ctrl-D/X delete. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
 
 const TRANSCRIPT_PADDING_X = 2;
 const BODY_INDENT = 3;
@@ -250,6 +250,16 @@ export function App(props: AppProps): JSX.Element {
     setState((current) => toggleAllTools(current));
   }
 
+  function resetConversationView(): void {
+    modifiedFileTracker.clear();
+    setState(welcome(props.version));
+    setUsage({ ...ZERO_USAGE });
+    setTitle(undefined);
+    setAttachments([]);
+    setStatus("ready");
+    textarea?.focus();
+  }
+
   /** `/new` resets the conversation instead of leaving the terminal. */
   function startNewSession(): void {
     if (busy()) {
@@ -259,12 +269,7 @@ export function App(props: AppProps): JSX.Element {
       return;
     }
     props.controller.newSession?.();
-    setState(welcome(props.version));
-    setUsage({ ...ZERO_USAGE });
-    setTitle(undefined);
-    setAttachments([]);
-    setStatus("ready");
-    textarea?.focus();
+    resetConversationView();
   }
 
   /** `/sessions` opens the saved-session picker over the transcript. */
@@ -322,6 +327,61 @@ export function App(props: AppProps): JSX.Element {
     setAttachments([]);
     setStatus("ready");
     textarea?.focus();
+  }
+
+  function pickerError(error: unknown): void {
+    setSessionPicker(undefined);
+    const message = error instanceof Error ? error.message : String(error);
+    setState((current) => appendError(current, message));
+    setStatus("ready");
+    textarea?.focus();
+  }
+
+  /** Deletes a saved session; deleting the active one starts a fresh session. */
+  function deleteSession(id: string): void {
+    if (props.controller.deleteSession === undefined || busy()) {
+      return;
+    }
+    const wasCurrent = id === props.controller.sessionId;
+    try {
+      props.controller.deleteSession(id);
+    } catch (error) {
+      pickerError(error);
+      return;
+    }
+    if (wasCurrent) {
+      setSessionPicker(undefined);
+      resetConversationView();
+      return;
+    }
+    const sessions = props.controller.listSessions?.() ?? [];
+    if (sessions.length === 0) {
+      setSessionPicker(undefined);
+      setStatus("ready");
+      setState((current) => appendNotice(current, "[no saved sessions left]"));
+      textarea?.focus();
+      return;
+    }
+    setSessionPicker(sessions);
+    setStatus("choose a session…");
+  }
+
+  /** Renames a saved session, keeping the header title in sync when active. */
+  function renameSession(id: string, name: string): void {
+    if (props.controller.renameSession === undefined) {
+      return;
+    }
+    try {
+      props.controller.renameSession(id, name);
+    } catch (error) {
+      pickerError(error);
+      return;
+    }
+    if (id === props.controller.sessionId) {
+      setTitle(name.trim());
+    }
+    setSessionPicker(props.controller.listSessions?.() ?? []);
+    setStatus("choose a session…");
   }
 
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -774,6 +834,12 @@ export function App(props: AppProps): JSX.Element {
             theme={props.theme}
             onSelect={(id) => switchSession(id)}
             onClose={closeSessionPicker}
+            {...(props.controller.deleteSession !== undefined
+              ? { onDelete: deleteSession }
+              : {})}
+            {...(props.controller.renameSession !== undefined
+              ? { onRename: renameSession }
+              : {})}
           />
         )}
       </Show>

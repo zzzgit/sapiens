@@ -1,4 +1,13 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -285,6 +294,45 @@ export function readSessionApprovals(
     approvals.push(record.rule);
   }
   return approvals;
+}
+
+/** Deletes a saved session. Returns false when it was already gone. */
+export function deleteSession(id: string, options: SessionLocationOptions = {}): boolean {
+  const path = sessionFilePath(id, options);
+  try {
+    rmSync(path);
+    return true;
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** Appends a title record to a saved session, replacing any earlier title. */
+export function renameSession(
+  id: string,
+  title: string,
+  options: SessionLocationOptions = {},
+): void {
+  const trimmed = title.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Session title cannot be empty.");
+  }
+  const path = sessionFilePath(id, options);
+  if (!existsSync(path)) {
+    throw new Error(`Session "${id}" not found.`);
+  }
+  // Renaming is metadata-only; keep the original timestamp so the picker
+  // does not reorder itself under the cursor.
+  const stats = statSync(path);
+  appendFileSync(
+    path,
+    `${JSON.stringify({ type: "title", at: new Date().toISOString(), title: trimmed })}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+  utimesSync(path, stats.atime, stats.mtime);
 }
 
 export class FileSessionStore {

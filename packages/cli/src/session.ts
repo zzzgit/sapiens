@@ -3,12 +3,14 @@ import type { SapiensConfig } from "@sapiens/config";
 import {
   FileSessionStore,
   PermissionEngine,
+  deleteSession as deleteSessionFile,
   generateSessionTitle,
   listSessions as listSessionSummaries,
   readSessionApprovals,
   readSessionMessages,
   readSessionTitle,
   readSessionUsage,
+  renameSession as renameSessionFile,
   runAgent,
   userMessage,
   type AgentMessage,
@@ -210,6 +212,22 @@ export class InteractiveSession implements TuiController {
       usage,
       ...(title !== undefined ? { title } : {}),
     };
+  }
+
+  /** Deletes a saved session, rotating to a fresh one when it is active. */
+  deleteSession(id: string): void {
+    deleteSessionFile(id, { env: this.env });
+    if (id === this.sessionId) {
+      this.newSession();
+    }
+  }
+
+  /** Renames a saved session and keeps the active title in sync. */
+  renameSession(id: string, title: string): void {
+    renameSessionFile(id, title, { env: this.env });
+    if (id === this.sessionId) {
+      this.title = title.trim();
+    }
   }
 
   replyPermission(id: string, choice: TuiPermissionChoice, message?: string): void {
