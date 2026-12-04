@@ -172,7 +172,10 @@ describe("bash tool sandboxing", () => {
       },
     };
 
-    const output = await bashTool.execute({ command: "printf hello" }, { cwd, sandbox });
+    const output = await bashTool.execute(
+      { command: "printf hello", description: "Prints hello" },
+      { cwd, sandbox },
+    );
 
     expect(output).toContain("hello");
     expect(captured?.cwd).toBe(cwd);
@@ -189,7 +192,7 @@ describe("bash tool sandboxing", () => {
       const sandbox = createSandbox({ workspace: cwd, mode: "required" });
 
       const inside = await bashTool.execute(
-        { command: "printf ok > inside.txt" },
+        { command: "printf ok > inside.txt", description: "Writes inside the workspace" },
         { cwd, sandbox },
       );
       expect(inside).toContain("[exit 0]");
@@ -198,7 +201,7 @@ describe("bash tool sandboxing", () => {
       const outside = join(homedir(), `.sapiens-sandbox-escape-${process.pid}-${Date.now()}`);
       try {
         const blocked = await bashTool.execute(
-          { command: `printf no > ${JSON.stringify(outside)}` },
+          { command: `printf no > ${JSON.stringify(outside)}`, description: "Escapes the workspace" },
           { cwd, sandbox },
         );
         expect(blocked).not.toContain("[exit 0]");

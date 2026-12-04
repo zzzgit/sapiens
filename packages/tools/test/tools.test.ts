@@ -153,24 +153,33 @@ describe("edit tool", () => {
 describe("bash tool", () => {
   test("runs commands and reports the exit code", async () => {
     const cwd = makeTempDir();
-    const output = await bashTool.execute({ command: "printf hello" }, { cwd });
+    const output = await bashTool.execute(
+      { command: "printf hello", description: "Prints hello" },
+      { cwd },
+    );
     expect(output).toBe("hello\n\n[exit 0]");
 
-    const failure = await bashTool.execute({ command: "printf nope >&2; exit 3" }, { cwd });
+    const failure = await bashTool.execute(
+      { command: "printf nope >&2; exit 3", description: "Prints to stderr and fails" },
+      { cwd },
+    );
     expect(failure).toContain("nope");
     expect(failure).toContain("[exit 3]");
   });
 
   test("runs in the workspace and creates files", async () => {
     const cwd = makeTempDir();
-    await bashTool.execute({ command: "printf contents > generated.txt" }, { cwd });
+    await bashTool.execute(
+      { command: "printf contents > generated.txt", description: "Writes a file" },
+      { cwd },
+    );
     expect(await readTool.execute({ path: "generated.txt" }, { cwd })).toBe("1| contents");
   });
 
   test("times out long-running commands", async () => {
     const cwd = makeTempDir();
     await expect(
-      bashTool.execute({ command: "sleep 5", timeoutMs: 50 }, { cwd }),
+      bashTool.execute({ command: "sleep 5", description: "Waits", timeoutMs: 50 }, { cwd }),
     ).rejects.toThrow(/timed out/);
   });
 });

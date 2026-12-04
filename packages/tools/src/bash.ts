@@ -9,6 +9,12 @@ export const BASH_MAX_OUTPUT_CHARS = 20_000;
 export const bashInputSchema = z
   .object({
     command: z.string().min(1).describe("Shell command to run in the working directory."),
+    description: z
+      .string()
+      .min(1)
+      .describe(
+        "Clear, concise description of what this command does in 5-10 words. Shown as the tool card title.",
+      ),
     timeoutMs: z
       .number()
       .int()
