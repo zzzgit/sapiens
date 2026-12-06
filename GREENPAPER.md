@@ -574,7 +574,10 @@ headless renderer, or the NDJSON surface.
 - **Modified files (M4.8)**: the sidebar lists files changed by successful
   `edit`/`write` calls under Context. Paths are relative to the working
   directory (or `~`-shortened when outside it), repeated edits collapse into a
-  single `×N` row, and failed edits are omitted. opencode's per-file `+/-`
+  single `×N` row, and failed edits are omitted. Rows track the session's net
+  effect: each file is snapshotted before its first `edit`/`write`, so a file
+  created then deleted or edited back to its original contents drops out, while
+  a changed file that is later deleted stays. opencode's per-file `+/-`
   counts are not reproducible here because tool output carries no diffstat.
 - **Sidebar todos (M4.10)**: the session task list renders between Context and
   Modified files, sourced from the latest successful `todo` call so the
@@ -602,10 +605,11 @@ transcript and vanish when empty; `/new` rotates the session and `/sessions`
 reopens one, both refused while busy; render, controller, and parser tests cover
 each behavior.
 
-**Remaining TUI parity gaps.** Two layout items were never closed: the sidebar
-title position (opencode places it above Context rather than inside the scroll
-box) and the MCP and LSP sidebar sections, which are blocked on M5 (MCP) and
-unstarted (LSP). The remaining unimplemented slash commands listed in 11.3 —
+**Remaining TUI parity gaps.** One layout item is closed: the sidebar title now
+sits above the scroll box rather than inside it, so it stays pinned while
+Context, Todo, and Modified files scroll. Still open: the MCP and LSP sidebar
+sections, which are blocked on M5 (MCP) and unstarted (LSP). The remaining
+unimplemented slash commands listed in 11.3 —
 `/model`, `/provider`, `/compact`, `/theme` — are self-contained TUI and CLI work
 and are the cheapest next increment. These are implementation tasks, not open
 decisions.
@@ -749,7 +753,9 @@ v1 shipped **M0–M4.10**. **M5** and **M6** are the remaining milestones.
 - **M4.7 — Split borders**: left-and-right `┃` rules on user blocks and tool
   cards, leaving the documented text columns untouched.
 - **M4.8 — Sidebar modified files**: files changed by successful `edit`/`write`
-  calls, path-shortened, with repeated edits collapsed to `×N`.
+  calls, path-shortened, with repeated edits collapsed to `×N`, and rows dropped
+  when the session left no net change: a file created then deleted, or one edited
+  back to its original contents.
 - **M4.9 — Collapsed tools**: successful calls collapse to a title row and
   duration; `Ctrl-O` expands; failures keep a short preview.
 - **M4.10 — Sidebar todos**: the session task list from the latest `todo` call,
@@ -769,6 +775,29 @@ injections stay in the persisted history at the position they were sent; when
 a turn ends before delivery, the message falls back to an ordinary follow-up
 turn. If the turn is interrupted instead, the message is restored to the
 composer and not sent. Interrupting the current step remains out of scope.
+
+**Small-task model (post-v1)**: route the auxiliary, non-conversational model
+calls to an optional cheaper model instead of the main one. In v1 both
+session-title generation and compaction summaries call the selected model; a
+`smallModel` config key (resolved through the same `models.json` registry,
+falling back to `model` when unset) would send them elsewhere, and each aux
+call's tokens and cost should be attributed to the model that produced them so
+the cost meter does not misreport the main model's spend. The same switch is
+the hook for later side calls.
+
+**Open TUI tasks (not shipped):**
+
+- **List the turns in a session**: `/sessions` picks a stored session but
+  nothing enumerates what is inside one — a resumed session lands in the
+  transcript and the user scrolls. A turn list (one row per user prompt with its
+  timestamp, tool-call count, and the duration/token/cost footer the transcript
+  already renders) would make a long session skimmable and give resume and
+  `/compact` a concrete unit to point at. It reads history only, so it stays a
+  view over the transcript rather than a new persisted structure.
+- **Todo across turns**: the sidebar mirrors the latest successful `todo` call
+  and hides itself once every task is completed, so the list is a progress meter
+  rather than a record. Keeping the finished list inspectable for the rest of the
+  session is an open refinement.
 
 Each milestone ships with tests and a short changelog.
 
