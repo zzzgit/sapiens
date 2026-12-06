@@ -14,6 +14,7 @@ function toolEntry(summary: string, name = "edit"): ToolEntry {
     callId: summary,
     name,
     summary,
+    title: summary,
     status: "ok",
     isError: false,
     expanded: false,

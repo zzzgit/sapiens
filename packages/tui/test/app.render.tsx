@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { CapturedFrame, TreeSitterClient } from "@opentui/core";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/solid";
@@ -41,6 +44,359 @@ export function fakeController(): FakeController {
       events.emit("text.delta", { text: "Done." });
       events.emit("usage", testUsage);
       return { text: "Done.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+export function bashController(): FakeController {
+  const prompts: string[] = [];
+  return {
+    prompts,
+    model: { id: "mock/model", provider: "mock" },
+    cwd: "/tmp/project",
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      events.emit("tool.start", {
+        id: "call-1",
+        name: "bash",
+        input: { command: "find . -name '*.md' | wc -l", description: "Count markdown files" },
+      });
+      events.emit("tool.end", {
+        id: "call-1",
+        name: "bash",
+        output: "4",
+        durationMs: 5,
+        isError: false,
+      });
+      events.emit("text.delta", { text: "Done." });
+      events.emit("usage", testUsage);
+      return { text: "Done.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+/** One successful read and one failing bash call, for collapsed-call rendering. */
+export function mixedToolController(): FakeController {
+  const prompts: string[] = [];
+  return {
+    prompts,
+    model: { id: "mock/model", provider: "mock" },
+    cwd: "/tmp/project",
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      events.emit("tool.start", { id: "call-1", name: "read", input: { path: "src/index.ts" } });
+      events.emit("tool.end", {
+        id: "call-1",
+        name: "read",
+        output: "1| hello",
+        durationMs: 8,
+        isError: false,
+      });
+      events.emit("tool.start", { id: "call-2", name: "bash", input: { command: "false" } });
+      events.emit("tool.end", {
+        id: "call-2",
+        name: "bash",
+        output: "boom: exit 1",
+        durationMs: 3,
+        isError: true,
+      });
+      events.emit("text.delta", { text: "Done." });
+      events.emit("usage", testUsage);
+      return { text: "Done.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+export interface EditingController extends FakeController {
+  release(): void;
+}
+
+export function editingController(): EditingController {
+  const prompts: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    prompts,
+    release: () => release(),
+    model: { id: "mock/model", provider: "mock" },
+    cwd: "/tmp/project",
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      events.emit("text.delta", { text: "Updating the file." });
+      events.emit("tool.start", {
+        id: "call-1",
+        name: "edit",
+        input: { path: "src/index.ts", oldString: "a", newString: "b" },
+      });
+      await gate;
+      events.emit("tool.end", {
+        id: "call-1",
+        name: "edit",
+        output: "Edited src/index.ts",
+        durationMs: 5,
+        isError: false,
+      });
+      events.emit("usage", testUsage);
+      return { text: "Edited.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+/** Applies the disk effect a fake mutating tool would have, like the real tool. */
+function fakeWrite(cwd: string, path: string, content: string): void {
+  const target = join(cwd, path);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, content);
+}
+
+export function modifiedFilesController(cwd: string): FakeController {
+  const prompts: string[] = [];
+  return {
+    prompts,
+    model: { id: "mock/model", provider: "mock" },
+    cwd,
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      events.emit("tool.start", {
+        id: "call-1",
+        name: "edit",
+        input: { path: "src/index.ts", oldString: "a", newString: "b" },
+      });
+      fakeWrite(cwd, "src/index.ts", "b");
+      events.emit("tool.end", {
+        id: "call-1",
+        name: "edit",
+        output: "Edited src/index.ts",
+        durationMs: 5,
+        isError: false,
+      });
+      events.emit("tool.start", {
+        id: "call-2",
+        name: "write",
+        input: { path: join(cwd, "src/new.ts"), content: "x" },
+      });
+      fakeWrite(cwd, "src/new.ts", "x");
+      events.emit("tool.end", {
+        id: "call-2",
+        name: "write",
+        output: "Wrote src/new.ts (1 bytes).",
+        durationMs: 4,
+        isError: false,
+      });
+      events.emit("tool.start", {
+        id: "call-3",
+        name: "edit",
+        input: { path: "src/index.ts", oldString: "b", newString: "c" },
+      });
+      fakeWrite(cwd, "src/index.ts", "c");
+      events.emit("tool.end", {
+        id: "call-3",
+        name: "edit",
+        output: "Edited src/index.ts",
+        durationMs: 4,
+        isError: false,
+      });
+      events.emit("tool.start", {
+        id: "call-4",
+        name: "edit",
+        input: { path: "src/broken.ts", oldString: "z", newString: "y" },
+      });
+      events.emit("tool.end", {
+        id: "call-4",
+        name: "edit",
+        output: "Error: oldString was not found",
+        durationMs: 3,
+        isError: true,
+      });
+      events.emit("text.delta", { text: "Done." });
+      events.emit("usage", testUsage);
+      return { text: "Done.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+/**
+ * Creates a file, then deletes it in the same turn — what an agent does with
+ * `write` followed by `bash rm` — so the sidebar has to drop the dead path.
+ */
+export function deletedFileController(cwd: string): FakeController {
+  const prompts: string[] = [];
+  const doomed = join(cwd, "src/scratch.ts");
+  return {
+    prompts,
+    model: { id: "mock/model", provider: "mock" },
+    cwd,
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      events.emit("tool.start", {
+        id: "call-1",
+        name: "write",
+        input: { path: "src/keep.ts", content: "y" },
+      });
+      fakeWrite(cwd, "src/keep.ts", "y");
+      events.emit("tool.end", {
+        id: "call-1",
+        name: "write",
+        output: "Wrote src/keep.ts (1 bytes).",
+        durationMs: 4,
+        isError: false,
+      });
+      events.emit("tool.start", {
+        id: "call-2",
+        name: "write",
+        input: { path: "src/scratch.ts", content: "x" },
+      });
+      fakeWrite(cwd, "src/scratch.ts", "x");
+      events.emit("tool.end", {
+        id: "call-2",
+        name: "write",
+        output: "Wrote src/scratch.ts (1 bytes).",
+        durationMs: 4,
+        isError: false,
+      });
+      events.emit("tool.start", {
+        id: "call-3",
+        name: "bash",
+        input: { command: "rm src/scratch.ts" },
+      });
+      rmSync(doomed, { force: true });
+      events.emit("tool.end", {
+        id: "call-3",
+        name: "bash",
+        output: "",
+        durationMs: 2,
+        isError: false,
+      });
+      events.emit("text.delta", { text: "Done." });
+      events.emit("usage", testUsage);
+      return { text: "Done.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+/**
+ * Edits a pre-existing file and then edits it back to its original text, while
+ * creating another file so the section still renders: the restored file must
+ * not be listed.
+ */
+export function restoredFileController(cwd: string): FakeController {
+  const prompts: string[] = [];
+  return {
+    prompts,
+    model: { id: "mock/model", provider: "mock" },
+    cwd,
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      events.emit("tool.start", {
+        id: "call-1",
+        name: "edit",
+        input: { path: "src/config.ts", oldString: "x", newString: "y" },
+      });
+      fakeWrite(cwd, "src/config.ts", "y");
+      events.emit("tool.end", {
+        id: "call-1",
+        name: "edit",
+        output: "Edited src/config.ts: replaced 1 occurrence.",
+        durationMs: 5,
+        isError: false,
+      });
+      events.emit("tool.start", {
+        id: "call-2",
+        name: "edit",
+        input: { path: "src/config.ts", oldString: "y", newString: "x" },
+      });
+      fakeWrite(cwd, "src/config.ts", "x");
+      events.emit("tool.end", {
+        id: "call-2",
+        name: "edit",
+        output: "Edited src/config.ts: replaced 1 occurrence.",
+        durationMs: 4,
+        isError: false,
+      });
+      events.emit("tool.start", {
+        id: "call-3",
+        name: "write",
+        input: { path: "src/other.ts", content: "x" },
+      });
+      fakeWrite(cwd, "src/other.ts", "x");
+      events.emit("tool.end", {
+        id: "call-3",
+        name: "write",
+        output: "Wrote src/other.ts (1 bytes).",
+        durationMs: 4,
+        isError: false,
+      });
+      events.emit("text.delta", { text: "Done." });
+      events.emit("usage", testUsage);
+      return { text: "Done.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+export function todosController(status: "mixed" | "done" = "mixed"): FakeController {
+  const prompts: string[] = [];
+  const todos =
+    status === "done"
+      ? [
+          { content: "Write the parser", status: "completed" },
+          { content: "Add tests", status: "completed" },
+        ]
+      : [
+          { content: "Write the parser", status: "completed" },
+          { content: "Add sidebar tests", status: "in_progress" },
+          { content: "Record it in the changelog", status: "pending" },
+        ];
+  return {
+    prompts,
+    model: { id: "mock/model", provider: "mock" },
+    cwd: "/tmp/project",
+    sessionId: "abc12345",
+    branch: "main",
+    async turn({ prompt, events }) {
+      prompts.push(prompt);
+      events.emit("step.start", { step: 1 });
+      events.emit("tool.start", { id: "call-1", name: "todo", input: { todos } });
+      events.emit("tool.end", {
+        id: "call-1",
+        name: "todo",
+        output: "2 pending",
+        durationMs: 2,
+        isError: false,
+      });
+      events.emit("text.delta", { text: "Done." });
+      events.emit("usage", testUsage);
+      return { text: "Done.", stopReason: "model", usage: testUsage };
+    },
+  };
+}
+
+export function titleController(): FakeController {
+  const base = fakeController();
+  return {
+    ...base,
+    async turn(request) {
+      const result = await base.turn(request);
+      return { ...result, title: "Inspect source" };
     },
   };
 }
@@ -181,7 +537,7 @@ export async function renderShell(controller: TuiController): Promise<string> {
 }
 
 export async function renderConversation(controller: FakeController): Promise<string> {
-  const setup = await testRender(() => app(controller), { width: 80, height: 24 });
+  const setup = await testRender(() => app(controller), { width: 80, height: 32 });
   try {
     await setup.flush();
     await setup.mockInput.typeText("inspect src");
@@ -191,6 +547,135 @@ export async function renderConversation(controller: FakeController): Promise<st
   } finally {
     await setup.dispose();
   }
+}
+
+export async function renderConversationSpans(controller: FakeController): Promise<CapturedFrame> {
+  const setup = await testRender(() => app(controller), { width: 80, height: 32 });
+  try {
+    await setup.flush();
+    await setup.mockInput.typeText("inspect src");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => controller.prompts.length > 0);
+    await setup.waitForFrame((frame) => frame.includes("Done."), { maxPasses: 40 });
+    await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 40 });
+    return setup.captureSpans();
+  } finally {
+    await setup.dispose();
+  }
+}
+
+export async function renderWide(controller: FakeController): Promise<string> {
+  const setup = await testRender(() => app(controller), { width: 140, height: 40 });
+  try {
+    await setup.flush();
+    return setup.captureCharFrame();
+  } finally {
+    await setup.dispose();
+  }
+}
+
+export async function renderWideConversation(controller: FakeController): Promise<string> {
+  const setup = await testRender(() => app(controller), { width: 140, height: 40 });
+  try {
+    await setup.flush();
+    await setup.mockInput.typeText("inspect src");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => controller.prompts.length > 0);
+    return await setup.waitForFrame((frame) => frame.includes("Inspect source"), {
+      maxPasses: 60,
+    });
+  } finally {
+    await setup.dispose();
+  }
+}
+
+async function renderModifiedFilesResult(
+  controller: FakeController,
+): Promise<{ frame: string; spans: CapturedFrame }> {
+  const setup = await testRender(() => app(controller), { width: 140, height: 40 });
+  try {
+    await setup.flush();
+    await setup.mockInput.typeText("change files");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => controller.prompts.length > 0);
+    const frame = await setup.waitForFrame(
+      (frame) => frame.includes("Modified files") && frame.includes("Done."),
+      { maxPasses: 60 },
+    );
+    await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 60 });
+    return { frame, spans: setup.captureSpans() };
+  } finally {
+    await setup.dispose();
+  }
+}
+
+/** Runs a render against a throwaway project whose files exist on disk. */
+async function withProject<T>(
+  files: readonly string[],
+  run: (cwd: string) => Promise<T>,
+): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), "sapiens-tui-"));
+  try {
+    for (const file of files) {
+      const target = join(root, file);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, "x");
+    }
+    return await run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export async function renderWideModifiedFiles(): Promise<string> {
+  return withProject(["src/index.ts"], async (cwd) =>
+    (await renderModifiedFilesResult(modifiedFilesController(cwd))).frame,
+  );
+}
+
+export async function renderWideModifiedFilesSpans(): Promise<CapturedFrame> {
+  return withProject(["src/index.ts"], async (cwd) =>
+    (await renderModifiedFilesResult(modifiedFilesController(cwd))).spans,
+  );
+}
+
+export async function renderWideDeletedFile(): Promise<string> {
+  return withProject(["src/keep.ts"], async (cwd) =>
+    (await renderModifiedFilesResult(deletedFileController(cwd))).frame,
+  );
+}
+
+export async function renderWideRestoredFile(): Promise<string> {
+  return withProject(["src/config.ts"], async (cwd) =>
+    (await renderModifiedFilesResult(restoredFileController(cwd))).frame,
+  );
+}
+
+async function renderTodosResult(
+  controller: FakeController,
+): Promise<{ frame: string; spans: CapturedFrame }> {
+  const setup = await testRender(() => app(controller), { width: 140, height: 40 });
+  try {
+    await setup.flush();
+    await setup.mockInput.typeText("plan the work");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => controller.prompts.length > 0);
+    const frame = await setup.waitForFrame((value) => value.includes("Done."), {
+      maxPasses: 60,
+    });
+    await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 60 });
+    return { frame, spans: setup.captureSpans() };
+  } finally {
+    await setup.dispose();
+  }
+}
+
+export async function renderWideTodos(controller: FakeController): Promise<string> {
+  return (await renderTodosResult(controller)).frame;
+}
+
+export async function renderWideTodosSpans(controller: FakeController): Promise<CapturedFrame> {
+  return (await renderTodosResult(controller)).spans;
 }
 
 async function renderMarkdownResult(

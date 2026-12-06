@@ -74,10 +74,9 @@ describe("App", () => {
     const frame = await renderConversation(controller);
 
     expect(controller.prompts).toEqual(["inspect src"]);
-    expect(frame).toContain("you");
     expect(frame).toContain("inspect src");
     expect(frame).toContain("I'll read it.");
-    expect(frame).toContain("read");
+    expect(frame).toContain("Read src/index.ts");
     expect(frame).toContain("src/index.ts");
     expect(frame).toContain("Done.");
     expect(frame).toContain("15 tok");
@@ -97,7 +96,7 @@ describe("App", () => {
       expect(frame).toContain("▣ model · ");
       expect(frame).toMatch(/▣ model · \d+(ms|\.\ds)/);
       const footer = frame.split("\n").find((line) => line.includes("▣ model"));
-      expect(footer?.indexOf("▣")).toBe(1);
+      expect(footer?.indexOf("▣")).toBe(5);
     } finally {
       await setup.dispose();
     }
@@ -128,4 +127,95 @@ describe("App", () => {
       await setup.dispose();
     }
   });
+
+  test("shows a bash description as the title with the command below it", async () => {
+    const { bashController, renderConversation } = await import("./app.render");
+    const frame = await renderConversation(bashController());
+
+    expect(frame).toContain("# Count markdown files");
+    expect(frame).toContain("$ find . -name '*.md' | wc -l");
+  });
+
+  test("collapses completed tool calls to their title row", async () => {
+    const { mixedToolController, renderConversation } = await import("./app.render");
+    const frame = await renderConversation(mixedToolController());
+
+    expect(frame).toContain("# Read src/index.ts");
+    expect(frame).not.toContain("1| hello");
+  });
+
+  test("expands completed tool output with Ctrl-O", async () => {
+    const { mixedToolController, renderApp } = await import("./app.render");
+    const controller = mixedToolController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("inspect src");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.prompts.length > 0);
+      const collapsed = await setup.waitForFrame((value) => value.includes("Done."), {
+        maxPasses: 60,
+      });
+      expect(collapsed).not.toContain("1| hello");
+
+      setup.mockInput.pressKey("o", { ctrl: true });
+      const expanded = await setup.waitForFrame((value) => value.includes("1| hello"), {
+        maxPasses: 60,
+      });
+      expect(expanded).toContain("1| hello");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("keeps failed tool output visible while collapsed", async () => {
+    const { mixedToolController, renderConversation } = await import("./app.render");
+    const frame = await renderConversation(mixedToolController());
+
+    expect(frame).toContain("✗ false · failed");
+    expect(frame).toContain("boom: exit 1");
+  });
+
+  test("indents the transcript like opencode", async () => {
+    const { fakeController, renderConversation } = await import("./app.render");
+    const frame = await renderConversation(fakeController());
+    const lines = frame.split("\n");
+
+    const user = lines.find((line) => line.includes("inspect src"));
+    const assistant = lines.find((line) => line.includes("Done."));
+    const tool = lines.find((line) => line.includes("# Read"));
+    expect(user?.indexOf("inspect src")).toBe(5);
+    expect(assistant?.indexOf("Done.")).toBe(5);
+    expect(tool?.indexOf("# Read")).toBe(5);
+  });
+
+  test("draws left-and-right borders on user messages and tool cards", async () => {
+    const { fakeController, renderConversation } = await import("./app.render");
+    const frame = await renderConversation(fakeController());
+    const lines = frame.split("\n");
+    const bars = (line: string): number => line.split("┃").length - 1;
+
+    const user = lines.find((line) => line.includes("inspect src"))!;
+    const tool = lines.find((line) => line.includes("# Read"))!;
+
+    expect(bars(user)).toBe(2);
+    expect(bars(tool)).toBe(2);
+    expect(user.trimEnd().endsWith("┃")).toBe(true);
+    expect(tool.trimEnd().endsWith("┃")).toBe(true);
+  });
+
+  test("gives tool cards the panel background", async () => {
+    const { fakeController, renderConversationSpans } = await import("./app.render");
+    const { resolveTheme } = await import("../src/theme");
+    const { parseColor } = await import("@opentui/core");
+    const spans = await renderConversationSpans(fakeController());
+    const line = spans.lines.find((item) =>
+      item.spans.map((span) => span.text).join("").includes("# Read"),
+    );
+    const tool = line?.spans.find((span) => span.text.includes("Read"));
+    const panel = resolveTheme("dark", {}).panel;
+    expect(tool).toBeDefined();
+    expect(panel).toBeDefined();
+    expect(tool!.bg.equals(parseColor(panel!))).toBe(true);
+  });
+
 });

@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 import {
   appendError,
   appendNotice,
+  appendTurnFooter,
   appendUser,
   applyTranscriptEvent,
   emptyTranscript,
   finalizeAssistant,
   hasAssistantText,
   toggleAllTools,
+  visibleAssistantHeaders,
   type TranscriptEntry,
   type TranscriptState,
 } from "../src/transcript";
@@ -21,10 +23,36 @@ function tools(state: TranscriptState): Extract<TranscriptEntry, { kind: "tool" 
 describe("transcript", () => {
   test("records user and notice entries", () => {
     let state = emptyTranscript();
-    state = appendUser(state, "hello");
+    state = appendUser(state, "hello", 123);
     state = appendNotice(state, "notice");
     state = appendError(state, "boom");
     expect(state.entries.map((entry) => entry.kind)).toEqual(["user", "notice", "error"]);
+    expect(state.entries[0]).toMatchObject({ kind: "user", createdAt: 123 });
+  });
+
+  test("appends a turn footer with its duration", () => {
+    const state = appendTurnFooter(emptyTranscript(), 1234);
+    expect(state.entries).toHaveLength(1);
+    expect(state.entries[0]).toMatchObject({ kind: "footer", durationMs: 1234 });
+  });
+
+  test("folds turn usage into a single footer entry", () => {
+    const state = appendTurnFooter(emptyTranscript(), 793, {
+      tokens: 2700,
+      cost: "$0.0012",
+    });
+    expect(state.entries).toHaveLength(1);
+    expect(state.entries[0]).toMatchObject({
+      kind: "footer",
+      durationMs: 793,
+      tokens: 2700,
+      cost: "$0.0012",
+    });
+  });
+
+  test("marks an interrupted turn footer", () => {
+    const state = appendTurnFooter(emptyTranscript(), 500, { interrupted: true });
+    expect(state.entries[0]).toMatchObject({ kind: "footer", interrupted: true });
   });
 
   test("streams text into a single assistant entry per step", () => {
@@ -40,6 +68,37 @@ describe("transcript", () => {
     state = applyTranscriptEvent(state, { type: "step.start", step: 2 });
     state = applyTranscriptEvent(state, { type: "text.delta", text: "Again" });
     expect(state.entries.filter((entry) => entry.kind === "assistant")).toHaveLength(2);
+  });
+
+  test("keeps the assistant title to the first segment of a turn", () => {
+    let state = appendUser(emptyTranscript(), "inspect src");
+    state = applyTranscriptEvent(state, { type: "step.start", step: 1 });
+    state = applyTranscriptEvent(state, { type: "text.delta", text: "I'll read it." });
+    state = applyTranscriptEvent(state, {
+      type: "tool.start",
+      id: "call-1",
+      name: "read",
+      input: { path: "src/index.ts" },
+    });
+    state = applyTranscriptEvent(state, { type: "step.start", step: 2 });
+    state = applyTranscriptEvent(state, { type: "text.delta", text: "Done." });
+
+    const assistants = state.entries.filter(
+      (entry): entry is Extract<TranscriptEntry, { kind: "assistant" }> =>
+        entry.kind === "assistant",
+    );
+    expect(assistants).toHaveLength(2);
+    const headers = visibleAssistantHeaders(state);
+    expect(headers.has(assistants[0]!.id)).toBe(true);
+    expect(headers.has(assistants[1]!.id)).toBe(false);
+
+    state = appendUser(state, "again");
+    state = applyTranscriptEvent(state, { type: "text.delta", text: "Fresh." });
+    const next = state.entries.filter(
+      (entry): entry is Extract<TranscriptEntry, { kind: "assistant" }> =>
+        entry.kind === "assistant",
+    );
+    expect(visibleAssistantHeaders(state).has(next[2]!.id)).toBe(true);
   });
 
   test("tracks reasoning separately", () => {
@@ -63,6 +122,7 @@ describe("transcript", () => {
     expect(cards[0]).toMatchObject({
       name: "read",
       summary: "src/index.ts",
+      title: "Read src/index.ts",
       status: "running",
       expanded: false,
     });
@@ -77,6 +137,19 @@ describe("transcript", () => {
     });
     cards = tools(state);
     expect(cards[0]).toMatchObject({ status: "ok", durationMs: 12, output: "1| hello" });
+  });
+
+  test("uses a bash description as the title and keeps the command", () => {
+    const state = applyTranscriptEvent(emptyTranscript(), {
+      type: "tool.start",
+      id: "call-1",
+      name: "bash",
+      input: { command: "wc -l README.md", description: "Counts lines" },
+    });
+    expect(tools(state)[0]).toMatchObject({
+      title: "Counts lines",
+      detail: "$ wc -l README.md",
+    });
   });
 
   test("keeps tool output for an unmatched completion", () => {

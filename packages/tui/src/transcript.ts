@@ -1,9 +1,10 @@
-import { summarizeToolInput } from "./format";
+import { summarizeToolInput, toolPresentation } from "./format";
+import { parseTodoInput, type TodoItem } from "./todos";
 
 export type ToolStatus = "running" | "ok" | "error";
 
 export type TranscriptEntry =
-  | { kind: "user"; id: string; text: string }
+  | { kind: "user"; id: string; text: string; createdAt: number }
   | { kind: "assistant"; id: string; text: string }
   | { kind: "reasoning"; id: string; text: string }
   | {
@@ -12,11 +13,15 @@ export type TranscriptEntry =
       callId: string;
       name: string;
       summary: string;
+      title: string;
+      detail?: string;
       status: ToolStatus;
       durationMs?: number;
       output?: string;
       isError: boolean;
       expanded: boolean;
+      /** Full list from a `todo` call's input, so the sidebar can render it. */
+      todos?: TodoItem[];
     }
   | { kind: "error"; id: string; message: string }
   | { kind: "notice"; id: string; message: string }
@@ -68,11 +73,15 @@ function appendEntry(state: TranscriptState, entry: TranscriptEntry): Transcript
   return { ...state, entries: [...state.entries, entry] };
 }
 
-export function appendUser(state: TranscriptState, text: string): TranscriptState {
+export function appendUser(
+  state: TranscriptState,
+  text: string,
+  createdAt: number = Date.now(),
+): TranscriptState {
   const generated = nextId(state, "user-");
   return appendEntry(
     { ...generated.state, currentAssistant: undefined, currentReasoning: undefined },
-    { kind: "user", id: generated.id, text },
+    { kind: "user", id: generated.id, text, createdAt },
   );
 }
 
@@ -174,6 +183,8 @@ export function applyTranscriptEvent(
     }
     case "tool.start": {
       const generated = nextId(state, "tool-");
+      const presentation = toolPresentation(event.name, event.input);
+      const todos = event.name === "todo" ? parseTodoInput(event.input) : undefined;
       return appendEntry(
         { ...generated.state, currentAssistant: undefined, currentReasoning: undefined },
         {
@@ -182,6 +193,9 @@ export function applyTranscriptEvent(
           callId: event.id,
           name: event.name,
           summary: summarizeToolInput(event.input),
+          title: presentation.title,
+          ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+          ...(todos !== undefined ? { todos } : {}),
           status: "running",
           isError: false,
           expanded: false,
@@ -213,6 +227,7 @@ export function applyTranscriptEvent(
         callId: event.id,
         name: event.name,
         summary: "",
+        title: event.name,
         status: event.isError ? "error" : "ok",
         durationMs: event.durationMs,
         output: event.output,
@@ -255,6 +270,25 @@ export function finalizeAssistant(state: TranscriptState, text: string): Transcr
 
   const generated = nextId(state, "assistant-");
   return appendEntry(generated.state, { kind: "assistant", id: generated.id, text });
+}
+
+export function visibleAssistantHeaders(state: TranscriptState): ReadonlySet<string> {
+  const ids = new Set<string>();
+  let seen = false;
+  for (const entry of state.entries) {
+    if (entry.kind === "user") {
+      seen = false;
+      continue;
+    }
+    if (entry.kind !== "assistant") {
+      continue;
+    }
+    if (!seen) {
+      ids.add(entry.id);
+      seen = true;
+    }
+  }
+  return ids;
 }
 
 export function toggleAllTools(state: TranscriptState): TranscriptState {

@@ -21,6 +21,7 @@ import {
   displayPath,
   formatCost,
   formatDuration,
+  formatTimestamp,
   formatTokens,
   truncateOutput,
 } from "./format";
@@ -54,6 +55,23 @@ const KEY_BINDINGS: KeyBinding[] = [
 
 const HELP =
   "Commands: /help · /clear · /quit. Keys: Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Permission prompts: y once · a always (session) · n reject.";
+
+const TRANSCRIPT_PADDING_X = 2;
+const BODY_INDENT = 3;
+
+const LEFT_BORDER_CHARS = {
+  topLeft: "",
+  topRight: "",
+  bottomLeft: "",
+  bottomRight: "",
+  horizontal: " ",
+  vertical: "┃",
+  topT: "",
+  bottomT: "",
+  leftT: "",
+  rightT: "",
+  cross: "",
+};
 
 function welcome(version: string): TranscriptState {
   return appendNotice(
@@ -344,8 +362,12 @@ export function App(props: AppProps): JSX.Element {
         width="100%"
         stickyScroll
         stickyStart="bottom"
-        paddingX={1}
+        paddingX={TRANSCRIPT_PADDING_X}
         paddingTop={1}
+        paddingBottom={1}
+        verticalScrollbarOptions={{
+          visible: false,
+        }}
       >
         <Index each={state().entries}>
           {(entry) => (
@@ -446,6 +468,32 @@ type ErrorEntry = Extract<TranscriptEntry, { kind: "error" }>;
 type NoticeEntry = Extract<TranscriptEntry, { kind: "notice" }>;
 type FooterEntry = Extract<TranscriptEntry, { kind: "footer" }>;
 
+interface UserMessageProps {
+  entry: UserEntry;
+  theme: Theme;
+}
+
+function UserMessage(props: UserMessageProps): JSX.Element {
+  return (
+    <box
+      flexDirection="column"
+      marginBottom={1}
+      paddingLeft={2}
+      paddingTop={1}
+      paddingBottom={1}
+      backgroundColor={props.theme.panel}
+      border={["left", "right"]}
+      borderColor={props.theme.secondary}
+      customBorderChars={LEFT_BORDER_CHARS}
+    >
+      <text fg={props.theme.fg} wrapMode="word">
+        {props.entry.text}
+      </text>
+      <text fg={props.theme.muted}>{formatTimestamp(props.entry.createdAt)}</text>
+    </box>
+  );
+}
+
 interface AssistantMarkdownProps {
   text: string;
   streaming: boolean;
@@ -455,18 +503,18 @@ interface AssistantMarkdownProps {
 }
 
 function AssistantMarkdown(props: AssistantMarkdownProps): JSX.Element {
+  const content = createMemo(() => props.text.trim());
   return (
-    <box flexDirection="column" marginBottom={1} width="100%">
-      <text fg={props.theme.accent}>sapiens</text>
+    <box flexDirection="column" marginBottom={1} width="100%" paddingLeft={BODY_INDENT}>
       <ErrorBoundary
         fallback={() => (
           <text fg={props.theme.fg} wrapMode="word">
-            {props.text}
+            {content()}
           </text>
         )}
       >
         <markdown
-          content={props.text}
+          content={content()}
           syntaxStyle={props.syntaxStyle}
           streaming={props.streaming}
           conceal
@@ -502,11 +550,11 @@ function toolStatus(entry: Extract<TranscriptEntry, { kind: "tool" }>): {
   if (entry.status === "running") {
     return { icon: "◆", label: "running" };
   }
-  const duration = entry.durationMs !== undefined ? ` ${formatDuration(entry.durationMs)}` : "";
+  const duration = entry.durationMs !== undefined ? formatDuration(entry.durationMs) : "";
   if (entry.status === "error") {
-    return { icon: "✗", label: `failed${duration}` };
+    return { icon: "✗", label: duration.length > 0 ? `failed ${duration}` : "failed" };
   }
-  return { icon: "✓", label: `ok${duration}` };
+  return { icon: "#", label: duration };
 }
 
 function expandedOutput(output: string | undefined): string {
@@ -517,10 +565,8 @@ function expandedOutput(output: string | undefined): string {
   return result.truncated ? `${result.text}\n… ${result.hiddenLines} more lines (truncated)` : result.text;
 }
 
-function collapsedOutput(entry: Extract<TranscriptEntry, { kind: "tool" }>): string {
-  if (entry.status === "running") {
-    return "";
-  }
+/** Failed tool calls keep a short output preview; successful ones collapse to their title row. */
+function collapsedError(entry: Extract<TranscriptEntry, { kind: "tool" }>): string {
   if (entry.output === undefined || entry.output.length === 0) {
     return "(no output)";
   }
@@ -537,14 +583,7 @@ function EntryView(props: EntryViewProps): JSX.Element {
   return (
     <Switch>
       <Match when={props.entry.kind === "user" ? props.entry : undefined}>
-        {(entry: Accessor<UserEntry>) => (
-          <box flexDirection="column" marginBottom={1}>
-            <text fg={theme.accent}>you</text>
-            <text fg={theme.fg} wrapMode="word">
-              {entry().text}
-            </text>
-          </box>
-        )}
+        {(entry: Accessor<UserEntry>) => <UserMessage entry={entry()} theme={theme} />}
       </Match>
       <Match when={props.entry.kind === "assistant" ? props.entry : undefined}>
         {(entry: Accessor<AssistantEntry>) => (
@@ -559,10 +598,17 @@ function EntryView(props: EntryViewProps): JSX.Element {
       </Match>
       <Match when={props.entry.kind === "reasoning" ? props.entry : undefined}>
         {(entry: Accessor<ReasoningEntry>) => (
-          <box flexDirection="column" marginBottom={1}>
-            <text fg={theme.muted}>thinking</text>
+          <box
+            flexDirection="column"
+            marginTop={1}
+            marginBottom={1}
+            paddingLeft={2}
+            border={["left", "right"]}
+            borderColor={theme.element}
+            customBorderChars={LEFT_BORDER_CHARS}
+          >
             <text fg={theme.muted} wrapMode="word">
-              {entry().text}
+              <i>Thinking:</i> {entry().text}
             </text>
           </box>
         )}
@@ -574,25 +620,43 @@ function EntryView(props: EntryViewProps): JSX.Element {
             entry().status === "error"
               ? theme.error
               : entry().status === "ok"
-                ? theme.success
-                : theme.warn;
+                ? theme.muted
+                : theme.fg;
           return (
-            <box flexDirection="column" marginBottom={1}>
+            <box
+              flexDirection="column"
+              marginBottom={1}
+              paddingTop={1}
+              paddingBottom={1}
+              paddingLeft={2}
+              gap={1}
+              backgroundColor={theme.panel}
+              border={["left", "right"]}
+              borderColor={theme.bg}
+              customBorderChars={LEFT_BORDER_CHARS}
+            >
               <box flexDirection="row">
                 <text fg={color()}>{status().icon} </text>
-                <text fg={theme.fg}>{entry().name}</text>
-                {entry().summary.length > 0 ? (
-                  <text fg={theme.muted}> {entry().summary}</text>
+                <text fg={theme.muted}>{entry().title}</text>
+                {status().label.length > 0 ? (
+                  <text fg={theme.muted}> · {status().label}</text>
                 ) : null}
-                <text fg={theme.muted}> · {status().label}</text>
               </box>
-              {entry().expanded ? (
+              {entry().detail !== undefined ? (
                 <text fg={theme.muted} wrapMode="word">
+                  {entry().detail}
+                </text>
+              ) : null}
+              {entry().expanded ? (
+                <text
+                  fg={entry().status === "error" ? theme.error : theme.fg}
+                  wrapMode="word"
+                >
                   {expandedOutput(entry().output)}
                 </text>
-              ) : entry().status !== "running" ? (
-                <text fg={theme.muted} wrapMode="word">
-                  {collapsedOutput(entry())}
+              ) : entry().status === "error" ? (
+                <text fg={theme.error} wrapMode="word">
+                  {collapsedError(entry())}
                 </text>
               ) : null}
             </box>
@@ -601,7 +665,7 @@ function EntryView(props: EntryViewProps): JSX.Element {
       </Match>
       <Match when={props.entry.kind === "error" ? props.entry : undefined}>
         {(entry: Accessor<ErrorEntry>) => (
-          <box flexDirection="column" marginBottom={1}>
+          <box flexDirection="column" marginBottom={1} paddingLeft={BODY_INDENT}>
             <text fg={theme.error} wrapMode="word">
               error: {entry().message}
             </text>
@@ -610,7 +674,7 @@ function EntryView(props: EntryViewProps): JSX.Element {
       </Match>
       <Match when={props.entry.kind === "notice" ? props.entry : undefined}>
         {(entry: Accessor<NoticeEntry>) => (
-          <box marginBottom={1}>
+          <box marginBottom={1} paddingLeft={BODY_INDENT}>
             <text fg={theme.muted} wrapMode="word">
               {entry().message}
             </text>
@@ -619,7 +683,7 @@ function EntryView(props: EntryViewProps): JSX.Element {
       </Match>
       <Match when={props.entry.kind === "footer" ? props.entry : undefined}>
         {(entry: Accessor<FooterEntry>) => (
-          <box marginBottom={1}>
+          <box marginBottom={1} paddingLeft={BODY_INDENT}>
             <text fg={theme.muted}>{footerLabel(entry(), props.model)}</text>
           </box>
         )}
