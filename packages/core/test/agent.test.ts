@@ -466,6 +466,8 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("Maintain AGENTS.md as durable repository memory");
     expect(prompt).toContain("non-obvious, repo-specific trap");
     expect(prompt).toContain("Never store secrets");
+    expect(prompt).toContain("agent memory, not project documentation");
+    expect(prompt).toContain("while doing ordinary documentation");
   });
 
   test("omits the instructions block when none are provided", () => {

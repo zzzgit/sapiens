@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The sidebar `Modified files` list now follows the net effect of a session
+  instead of the tool calls alone, matching opencode. Each file is snapshotted
+  just before the first `edit`/`write` that touches it and compared against the
+  disk when the list renders, so a file created and then deleted (`write`, then
+  `bash rm`) drops out, and so does a file edited back to its original contents.
+  A pre-existing file that is changed and then deleted stays listed — the
+  deletion is the change. Paths resolve the same way the tools do, including
+  `~/...`.
 - Input submitted while a turn is running is now injected between agent steps
   instead of waiting for the whole turn to finish. The status line shows it as
   queued, and the user message enters the transcript only when the current step
@@ -30,6 +38,11 @@
   command is refused while a turn is running, and Escape or Ctrl-C closes it.
   Adds `listSessions`/`readSessionUsage` to core, `listSessions`/`resumeSession`
   to `TuiController`, and a model-message-to-transcript converter.
+- The system prompt now frames `AGENTS.md` as agent memory rather than project
+  documentation: the injected block is described as notes written for the agent,
+  and a rule says not to edit, reformat, reorder, or "update" those files during
+  ordinary documentation or refactor work, and not to record plans, progress, or
+  session state in them.
 - Removed the OS sandbox: deleted `packages/tools/src/sandbox.ts`, its tests, the
   `Sandbox` type, `ToolContext.sandbox`, `AgentRunOptions.sandbox`,
   `sandbox: { mode, network }` config, the CLI/session wiring, and the `--debug`
