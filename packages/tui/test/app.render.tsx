@@ -10,8 +10,11 @@ import { createPromptHistory, type PromptHistory } from "../src/history";
 import { resolveTheme } from "../src/theme";
 import type {
   TuiController,
+  TuiForkTurn,
   TuiImageAttachment,
   TuiPermissionChoice,
+  TuiSessionSnapshot,
+  TuiSessionSummary,
   TuiSteerRequest,
   TuiSteerResult,
   TuiTurnRequest,
@@ -102,6 +105,54 @@ export function newSessionController(): NewSessionController {
   };
 }
 
+export interface ForkController extends FakeController {
+  /** The turns offered in the `/fork` picker, oldest first. */
+  readonly turns: readonly TuiForkTurn[];
+  /** `retainMessages` of each fork request, in order. */
+  readonly forks: readonly number[];
+}
+
+const FORK_CONVERSATION: TuiSessionSnapshot["messages"] = [
+  { role: "user", content: "first question" },
+  { role: "assistant", content: "First answer." },
+  { role: "user", content: "second question" },
+  { role: "assistant", content: "Second answer." },
+];
+
+/**
+ * Offers two turns to fork at and replays the retained prefix, so a test can
+ * watch the discarded tail leave the screen.
+ */
+export function forkingController(): ForkController {
+  const base = fakeController();
+  const forks: number[] = [];
+  const turns = [
+    { index: 1, retainMessages: 2, preview: "first question" },
+    { index: 2, retainMessages: 4, preview: "second question" },
+  ];
+  return {
+    ...base,
+    get turns() {
+      return turns;
+    },
+    get forks() {
+      return forks;
+    },
+    listForkTurns() {
+      return turns;
+    },
+    forkSession(request) {
+      forks.push(request.retainMessages);
+      return {
+        id: "forked01",
+        title: "Forked task",
+        usage: testUsage,
+        messages: FORK_CONVERSATION.slice(0, request.retainMessages),
+      };
+    },
+  };
+}
+
 export interface SessionListController extends FakeController {
   readonly resumed: string[];
   readonly deleted: string[];
@@ -110,15 +161,18 @@ export interface SessionListController extends FakeController {
 
 /** Lists two saved sessions and rebuilds a transcript when one is reopened. */
 export function sessionListController(
-  options: { currentId?: string } = {},
+  options: { currentId?: string; untitled?: boolean } = {},
 ): SessionListController {
   const base = fakeController();
   const resumed: string[] = [];
   const deleted: string[] = [];
   const renamed: { id: string; title: string }[] = [];
-  let sessions = [
-    { id: "session-one", title: "First task", updatedAt: 2_000 },
-    { id: "session-two", title: "Second task", updatedAt: 1_000 },
+  let sessions: TuiSessionSummary[] = [
+    { id: "session-one", title: "First task", updatedAt: 2_000, createdAt: iso(2_000), cwd: "/work/sapiens" },
+    { id: "session-two", title: "Second task", updatedAt: 1_000, createdAt: iso(1_000), cwd: "/work/sapiens" },
+    ...(options.untitled === true
+      ? [{ id: "session-new", updatedAt: 500, createdAt: iso(500), cwd: "/work/rewound-project" }]
+      : []),
   ];
   return {
     ...base,
@@ -267,6 +321,10 @@ export function editingController(): EditingController {
 }
 
 /** Applies the disk effect a fake mutating tool would have, like the real tool. */
+function iso(millis: number): string {
+  return new Date(millis).toISOString();
+}
+
 function fakeWrite(cwd: string, path: string, content: string): void {
   const target = join(cwd, path);
   mkdirSync(dirname(target), { recursive: true });
@@ -551,6 +609,7 @@ export interface AbortableController extends FakeController {
   readonly turns: number;
   readonly aborts: number;
   readonly resets: number;
+  readonly forks: number;
 }
 
 export function abortableController(): AbortableController {
@@ -558,6 +617,7 @@ export function abortableController(): AbortableController {
   let turns = 0;
   let aborts = 0;
   let resets = 0;
+  let forks = 0;
   return {
     prompts,
     get turns() {
@@ -569,8 +629,15 @@ export function abortableController(): AbortableController {
     get resets() {
       return resets;
     },
+    get forks() {
+      return forks;
+    },
     newSession() {
       resets += 1;
+    },
+    forkSession() {
+      forks += 1;
+      return { id: "fork1234", usage: testUsage, messages: [] };
     },
     model: { id: "mock/model", provider: "mock" },
     cwd: "/tmp/project",

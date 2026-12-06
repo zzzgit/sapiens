@@ -28,10 +28,22 @@ export interface SessionPickerProps {
   onRename?: (id: string, title: string) => void;
 }
 
+/**
+ * The name to show for a session. opencode labels an untitled session after the
+ * project root it ran in and its creation time, so two sessions that never
+ * earned a title (a rewound fork, an aborted first turn) stay distinguishable
+ * instead of collapsing into one "Untitled session" row.
+ */
 function sessionTitle(session: TuiSessionSummary): string {
-  return session.title !== undefined && session.title.length > 0
-    ? session.title
-    : "Untitled session";
+  if (session.title !== undefined && session.title.length > 0) {
+    return session.title;
+  }
+  const root = session.cwd.split("/").filter((segment) => segment.length > 0).at(-1);
+  const created = Date.parse(session.createdAt);
+  const clock = Number.isNaN(created)
+    ? undefined
+    : new Date(created).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return [root ?? "session", clock].filter((part) => part !== undefined).join(" · ");
 }
 
 function matchesQuery(session: TuiSessionSummary, query: string): boolean {

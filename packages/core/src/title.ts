@@ -1,6 +1,8 @@
 import { generateText, type LanguageModel } from "ai";
 
 export const TITLE_MAX_LENGTH = 50;
+/** How much of the opening message a titling call reads, like opencode's 2k cap. */
+export const TITLE_MESSAGE_LIMIT = 2_000;
 
 export const TITLE_SYSTEM_PROMPT = `You are a title generator. You output ONLY a thread title. Nothing else.
 <task>
@@ -31,8 +33,28 @@ Your output must be:
 
 export interface GenerateSessionTitleOptions {
   model: LanguageModel;
+  /** The conversation's opening message — the thing being named. */
   prompt: string;
+  /**
+   * The name this conversation already carries. Passing it asks for a
+   * *different* title, which is how a re-titled conversation drops a name that
+   * describes messages it no longer has.
+   */
+  currentTitle?: string;
   signal?: AbortSignal;
+}
+
+/**
+ * The titling prompt, framed as text to name. Without the framing models answer
+ * the opening message or start carrying out its request instead of naming it.
+ */
+export function buildTitlePrompt(prompt: string, currentTitle?: string): string {
+  const opening = prompt.trim().slice(0, TITLE_MESSAGE_LIMIT);
+  const message = `Here is the first message of the conversation:\n\n<message>\n${opening}\n</message>\n\n`;
+  const existing = currentTitle?.trim() ?? "";
+  return existing.length === 0
+    ? `${message}Reply with only the title.`
+    : `${message}Current title: ${existing}\nReply with only a different title.`;
 }
 
 export async function generateSessionTitle(
@@ -41,7 +63,7 @@ export async function generateSessionTitle(
   const response = await generateText({
     model: options.model,
     system: TITLE_SYSTEM_PROMPT,
-    prompt: options.prompt,
+    prompt: buildTitlePrompt(options.prompt, options.currentTitle),
     ...(options.signal !== undefined ? { abortSignal: options.signal } : {}),
     maxRetries: 1,
   });

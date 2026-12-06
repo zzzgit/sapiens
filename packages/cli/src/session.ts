@@ -4,8 +4,10 @@ import {
   FileSessionStore,
   PermissionEngine,
   deleteSession as deleteSessionFile,
+  forkSession as forkSessionFile,
   generateSessionTitle,
   listSessions as listSessionSummaries,
+  listSessionTurns,
   readSessionApprovals,
   readSessionMessages,
   readSessionTitle,
@@ -21,6 +23,8 @@ import { createLanguageModel, type ModelInfo } from "@sapiens/providers";
 import { createToolRegistry, selectTools } from "@sapiens/tools";
 import type {
   TuiController,
+  TuiForkRequest,
+  TuiForkTurn,
   TuiModelSummary,
   TuiPermissionChoice,
   TuiSessionSnapshot,
@@ -59,6 +63,27 @@ function gitBranch(cwd: string): string | undefined {
   }
 }
 
+/**
+ * The conversation's opening prompt: what a title describes. A forked session
+ * starts at the turn it was forked at, so this stays the name-worthy message
+ * rather than the last thing the user typed.
+ */
+function openingUserText(messages: readonly AgentMessage[]): string | undefined {
+  for (const message of messages) {
+    if (message.role !== "user") {
+      continue;
+    }
+    const text =
+      typeof message.content === "string"
+        ? message.content
+        : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(" ");
+    if (text.trim().length > 0) {
+      return text;
+    }
+  }
+  return undefined;
+}
+
 function modelSummary(modelInfo: ModelInfo): TuiModelSummary {
   return {
     id: modelInfo.id,
@@ -86,6 +111,12 @@ export class InteractiveSession implements TuiController {
   private herdr: HerdrReporter;
   private messages: AgentMessage[];
   private steering: AgentSteering | undefined;
+  /**
+   * The name the conversation had before a fork rewound it. The next titling
+   * call asks for a different one, so a continuation that opens with a similar
+   * request cannot end up with the title of the session it replaced.
+   */
+  private supersededTitle: string | undefined;
 
   constructor(options: InteractiveSessionOptions) {
     this.config = options.config;
@@ -147,6 +178,7 @@ export class InteractiveSession implements TuiController {
   newSession(): void {
     this.messages = [];
     this.title = undefined;
+    this.supersededTitle = undefined;
     this.permissions.close();
     this.store = new FileSessionStore({
       env: this.env,
@@ -167,11 +199,72 @@ export class InteractiveSession implements TuiController {
     this.herdr.report("idle");
   }
 
+  /**
+   * `/fork`: the turns of the active conversation, oldest first, so the picker
+   * can offer "restart from here" choices.
+   */
+  listForkTurns(): readonly TuiForkTurn[] {
+    return listSessionTurns(this.sessionId, { env: this.env });
+  }
+
+  /**
+   * `/fork` selection: forks the active conversation at the chosen turn into a
+   * fresh session file, keeping the history through that turn. The superseded
+   * original is deleted: the fork replaces it, so leaving it behind would list
+   * two indistinguishable sessions in `/sessions`.
+   */
+  forkSession(request: TuiForkRequest): TuiSessionSnapshot {
+    const sourceId = this.sessionId;
+    const sourceTitle = readSessionTitle(sourceId, { env: this.env });
+    const fork = forkSessionFile(sourceId, {
+      env: this.env,
+      cwd: this.cwd,
+      model: this.modelInfo.id,
+      provider: this.modelInfo.provider,
+      ...(this.version !== undefined ? { version: this.version } : {}),
+      retainMessages: request.retainMessages,
+    });
+    // The dropped tail is the point of the fork, and the fork supersedes the
+    // source, so the source file must not linger as a duplicate row.
+    deleteSessionFile(sourceId, { env: this.env });
+
+    this.permissions.close();
+    this.store = fork;
+    this.sessionId = fork.id;
+    this.messages = readSessionMessages(this.sessionId, { env: this.env });
+    // Core drops the title when the fork rewound, so the continuation names
+    // itself on its next prompt; hand that call the name it replaced.
+    this.title = readSessionTitle(this.sessionId, { env: this.env });
+    this.supersededTitle = this.title === undefined ? sourceTitle : undefined;
+    // Core copies the original grants into the fork, so the continuation keeps
+    // the approvals it already earned.
+    this.permissions = new PermissionEngine({
+      rules: this.config.permissions,
+      cwd: this.cwd,
+      sessionGrants: readSessionApprovals(this.sessionId, { env: this.env }),
+      onGrant: (rule) => this.store.appendApproval(rule),
+      onAudit: (audit) => this.store.appendAudit(audit),
+    });
+
+    this.herdr.release();
+    this.herdr = this.createReporter();
+    this.herdr.report("idle");
+
+    return {
+      id: this.sessionId,
+      messages: [...this.messages],
+      usage: readSessionUsage(this.sessionId, { env: this.env }),
+      ...(this.title !== undefined ? { title: this.title } : {}),
+    };
+  }
+
   /** Saved sessions for the `/sessions` picker, newest first, scoped to this project. */
   listSessions(): readonly TuiSessionSummary[] {
     return listSessionSummaries({ env: this.env, cwd: this.cwd }).map((summary) => ({
       id: summary.id,
       updatedAt: summary.updatedAt,
+      createdAt: summary.createdAt,
+      cwd: summary.cwd,
       ...(summary.title !== undefined ? { title: summary.title } : {}),
     }));
   }
@@ -198,6 +291,7 @@ export class InteractiveSession implements TuiController {
     this.sessionId = this.store.id;
     this.messages = [...messages];
     this.title = title;
+    this.supersededTitle = undefined;
     this.permissions = new PermissionEngine({
       rules: this.config.permissions,
       cwd: this.cwd,
@@ -293,7 +387,12 @@ export class InteractiveSession implements TuiController {
       this.title === undefined && request.prompt.trim().length > 0
         ? generateSessionTitle({
             model: this.languageModel,
-            prompt: request.prompt,
+            // Name the conversation by what it opened with, not by whichever
+            // prompt happened to trigger the first titling call.
+            prompt: openingUserText(this.messages) ?? request.prompt,
+            ...(this.supersededTitle !== undefined
+              ? { currentTitle: this.supersededTitle }
+              : {}),
             signal: request.signal,
           }).catch(() => undefined)
         : undefined;
@@ -334,6 +433,7 @@ export class InteractiveSession implements TuiController {
     });
 
     const title = titlePromise !== undefined ? await titlePromise : undefined;
+    this.supersededTitle = undefined;
     if (title !== undefined) {
       this.title = title;
       this.store.setTitle(title);

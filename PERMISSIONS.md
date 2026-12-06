@@ -194,7 +194,8 @@ Semantics:
 - **Session-scoped, persisted.** Each `always` saves an `approval` record to the
   session JSONL through `onGrant`; reopening a session reloads them with
   `readSessionApprovals`. `/new` starts a fresh session, so it starts with no
-  grants. Nothing is written to global or project config.
+  grants; `/fork` copies the source session's grants into the branch it creates.
+  Nothing is written to global or project config.
 - **Fallback only.** Grants are consulted only when the accumulated effect is
   `ask`. They never override an explicit `allow` or `deny`.
 - **All asking resources must be covered.** A grant must match every resource that

@@ -6,6 +6,7 @@ export interface SlashCommand {
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "help", description: "Show commands and key bindings" },
   { name: "new", description: "Start a new session" },
+  { name: "fork", description: "Restart this conversation from an earlier turn" },
   { name: "sessions", description: "Switch to a saved session" },
   { name: "clear", description: "Clear the conversation view" },
   { name: "quit", description: "Exit sapiens" },

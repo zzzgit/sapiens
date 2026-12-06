@@ -65,8 +65,10 @@ export {
 } from "./policies";
 export { buildSystemPrompt, type SystemPromptOptions } from "./prompt";
 export {
+  buildTitlePrompt,
   generateSessionTitle,
   TITLE_MAX_LENGTH,
+  TITLE_MESSAGE_LIMIT,
   TITLE_SYSTEM_PROMPT,
   type GenerateSessionTitleOptions,
 } from "./title";
@@ -74,10 +76,12 @@ export {
   createFileSessionStore,
   deleteSession,
   FileSessionStore,
+  forkSession,
   generateSessionId,
   latestSessionId,
   listSessionIds,
   listSessions,
+  listSessionTurns,
   readSessionApprovals,
   readSessionMessages,
   readSessionRecords,
@@ -88,12 +92,14 @@ export {
   sessionFilePath,
   SESSION_FILE_EXTENSION,
   type FileSessionStoreOptions,
+  type ForkSessionOptions,
   type SessionHeader,
   type SessionListOptions,
   type SessionLocationOptions,
   type SessionMetadata,
   type SessionRecord,
   type SessionSummary,
+  type SessionTurn,
 } from "./session";
 export { userMessage } from "./types";
 export type {

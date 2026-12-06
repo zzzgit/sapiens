@@ -49,6 +49,7 @@ import {
 import { describeImage } from "./images";
 import { copySelection } from "./selection";
 import { PermissionPrompt } from "./permission";
+import { ForkPicker } from "./forks";
 import { SessionPicker } from "./sessions";
 import {
   appendError,
@@ -65,6 +66,7 @@ import {
 } from "./transcript";
 import type {
   TuiController,
+  TuiForkTurn,
   TuiImageAttachment,
   TuiModelSummary,
   TuiPermissionChoice,
@@ -82,7 +84,7 @@ const KEY_BINDINGS: KeyBinding[] = [
 ];
 
 const HELP =
-  "Commands: /help · /clear · /new · /sessions · /quit. Type / for suggestions · Tab completes · Enter runs. Keys: Enter send · Enter while working injects between tool steps · Shift+Enter newline · ↑/↓ prompt history · Ctrl-V attach image · Esc twice interrupt · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Session picker: ↑/↓ select · Enter switch · Ctrl-R rename · Ctrl-D/X delete. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
+  "Commands: /help · /clear · /new · /fork · /sessions · /quit. Type / for suggestions · Tab completes · Enter runs. Keys: Enter send · Enter while working injects between tool steps · Shift+Enter newline · ↑/↓ prompt history · Ctrl-V attach image · Esc twice interrupt · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand tool. Session picker: ↑/↓ select · Enter switch · Ctrl-R rename · Ctrl-D/X delete. Fork picker: ↑/↓ select · Enter fork. Permission prompts: ←/→ select · Enter confirm · Esc reject.";
 
 /** Both `/<name>` and its description share one row, padded like opencode's popup. */
 const COMMAND_DISPLAY_WIDTH =
@@ -155,6 +157,7 @@ export function App(props: AppProps): JSX.Element {
   const [readingClipboard, setReadingClipboard] = createSignal(false);
   const [pendingApproval, setPendingApproval] = createSignal<PendingApproval>();
   const [sessionPicker, setSessionPicker] = createSignal<readonly TuiSessionSummary[]>();
+  const [forkPicker, setForkPicker] = createSignal<readonly TuiForkTurn[]>();
   const [commandTokenValue, setCommandTokenValue] = createSignal<string>();
   const [commandIndex, setCommandIndex] = createSignal(0);
   const [commandDismissed, setCommandDismissed] = createSignal(false);
@@ -319,6 +322,87 @@ export function App(props: AppProps): JSX.Element {
     }
     props.controller.newSession?.();
     resetConversationView();
+  }
+
+  /**
+   * `/fork` opens the turn picker: forking restarts the conversation from an
+   * earlier turn, so the user first chooses which turns to keep.
+   */
+  function forkConversation(): void {
+    if (busy()) {
+      setState((current) =>
+        appendNotice(current, "[/fork ignored — finish or abort the current turn first]"),
+      );
+      return;
+    }
+    const listTurns = props.controller.listForkTurns?.bind(props.controller);
+    if (listTurns === undefined || props.controller.forkSession === undefined) {
+      setState((current) => appendNotice(current, "[this session cannot be forked]"));
+      return;
+    }
+    let turns: readonly TuiForkTurn[];
+    try {
+      turns = listTurns();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setState((current) => appendError(current, message));
+      return;
+    }
+    if (turns.length === 0) {
+      setState((current) => appendNotice(current, "[no turns to fork yet — send a prompt first]"));
+      return;
+    }
+    setForkPicker(turns);
+    setStatus("choose a turn…");
+  }
+
+  function closeForkPicker(): void {
+    setForkPicker(undefined);
+    setStatus(busy() ? "working…" : "ready");
+    textarea?.focus();
+  }
+
+  /**
+   * `/fork` selection: the controller moves the conversation into a new session
+   * that keeps the chosen turn and drops everything after it, so the transcript
+   * is rebuilt from the returned history instead of keeping the old screen.
+   */
+  function forkAtTurn(turn: TuiForkTurn): void {
+    const fork = props.controller.forkSession?.bind(props.controller);
+    if (fork === undefined) {
+      return;
+    }
+    let snapshot: TuiSessionSnapshot;
+    try {
+      snapshot = fork({ retainMessages: turn.retainMessages });
+    } catch (error) {
+      setForkPicker(undefined);
+      const message = error instanceof Error ? error.message : String(error);
+      setState((current) => appendError(current, message));
+      setStatus("ready");
+      textarea?.focus();
+      return;
+    }
+    setForkPicker(undefined);
+    // Later turns may have touched files, so the net-change snapshots no longer
+    // describe what is on disk.
+    modifiedFileTracker.clear();
+    setState(
+      snapshot.messages.length > 0
+        ? transcriptFromMessages(snapshot.messages)
+        : welcome(props.version),
+    );
+    setUsage(snapshot.usage);
+    setTitle(snapshot.title);
+    setAttachments([]);
+    setStatus("ready");
+    setState((current) =>
+      appendNotice(
+        current,
+        `[forked at turn ${turn.index} into session ${snapshot.id} — later turns discarded]`,
+      ),
+    );
+    textarea?.focus();
   }
 
   /** `/sessions` opens the saved-session picker over the transcript. */
@@ -527,7 +611,11 @@ export function App(props: AppProps): JSX.Element {
     if (key.eventType === "release") {
       return;
     }
-    if (pendingApproval() !== undefined || sessionPicker() !== undefined) {
+    if (
+      pendingApproval() !== undefined ||
+      sessionPicker() !== undefined ||
+      forkPicker() !== undefined
+    ) {
       return;
     }
     if (commandMatches().length > 0) {
@@ -880,6 +968,10 @@ export function App(props: AppProps): JSX.Element {
       startNewSession();
       return;
     }
+    if (text === "/fork") {
+      forkConversation();
+      return;
+    }
     if (text === "/sessions") {
       openSessionPicker();
       return;
@@ -1179,6 +1271,16 @@ export function App(props: AppProps): JSX.Element {
             {...(props.controller.renameSession !== undefined
               ? { onRename: renameSession }
               : {})}
+          />
+        )}
+      </Show>
+      <Show when={forkPicker()}>
+        {(turns: Accessor<readonly TuiForkTurn[]>) => (
+          <ForkPicker
+            turns={turns()}
+            theme={props.theme}
+            onSelect={(turn) => forkAtTurn(turn)}
+            onClose={closeForkPicker}
           />
         )}
       </Show>

@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "@sapiens/config";
-import { EventBus, FileSessionStore, type AgentEvents } from "@sapiens/core";
+import {
+  EventBus,
+  FileSessionStore,
+  readSessionMessages,
+  readSessionTitle,
+  type AgentEvents,
+} from "@sapiens/core";
 import type { ModelInfo } from "@sapiens/providers";
 import type { TuiOptions } from "@sapiens/tui";
 import { CliUsageError, parseCliArgs } from "../src/args";
@@ -356,7 +362,13 @@ describe("InteractiveSession", () => {
     });
 
     expect(session.listSessions()).toEqual([
-      { id: "nested123", updatedAt: expect.any(Number), title: "Nested work" },
+      {
+        id: "nested123",
+        updatedAt: expect.any(Number),
+        createdAt: expect.any(String),
+        cwd: nested,
+        title: "Nested work",
+      },
     ]);
   });
 
@@ -394,7 +406,13 @@ describe("InteractiveSession", () => {
     });
 
     expect(session.listSessions()).toEqual([
-      { id: "saved123", updatedAt: expect.any(Number), title: "Earlier work" },
+      {
+        id: "saved123",
+        updatedAt: expect.any(Number),
+        createdAt: expect.any(String),
+        cwd,
+        title: "Earlier work",
+      },
     ]);
 
     const snapshot = session.resumeSession("saved123");
@@ -405,6 +423,73 @@ describe("InteractiveSession", () => {
       { role: "user", content: "earlier question" },
       { role: "assistant", content: "earlier answer" },
     ]);
+  });
+
+  test("forkSession forks at a turn and drops the superseded source", () => {
+    const cwd = makeTempDir();
+    const env = {
+      ANTHROPIC_API_KEY: "x",
+      XDG_CONFIG_HOME: join(cwd, ".config"),
+      SAPIENS_SESSIONS_DIR: join(cwd, ".sessions"),
+    };
+    const saved = new FileSessionStore({
+      id: "parent12",
+      env,
+      cwd,
+      model: "anthropic/claude-sonnet-4",
+      provider: "anthropic",
+    });
+    saved.appendMessage({ role: "user", content: "earlier question" });
+    saved.appendMessage({ role: "assistant", content: "earlier answer" });
+    saved.appendMessage({ role: "user", content: "later question" });
+    saved.appendMessage({ role: "assistant", content: "later answer" });
+    saved.setTitle("Parent work");
+
+    const { config } = loadConfig({ cwd, env });
+    const session = new InteractiveSession({
+      config,
+      modelInfo: {
+        id: "anthropic/claude-sonnet-4",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        contextWindow: 200_000,
+        supportsTools: true,
+        supportsVision: true,
+      },
+      cwd,
+      env,
+    });
+    session.resumeSession("parent12");
+    const previous = session.sessionId;
+
+    expect(session.listForkTurns()).toEqual([
+      { index: 1, retainMessages: 2, preview: "earlier question" },
+      { index: 2, retainMessages: 4, preview: "later question" },
+    ]);
+
+    const snapshot = session.forkSession({ retainMessages: 2 });
+
+    expect(snapshot.id).toBe(session.sessionId);
+    expect(session.sessionId).not.toBe(previous);
+    // Rewinding drops the turn the title named, so the continuation starts
+    // untitled and names itself from where it goes next.
+    expect(snapshot.title).toBeUndefined();
+    expect(session.title).toBeUndefined();
+    expect(readSessionTitle(snapshot.id, { env })).toBeUndefined();
+    // The fork keeps the chosen turn and drops what followed it.
+    expect(snapshot.messages).toEqual([
+      { role: "user", content: "earlier question" },
+      { role: "assistant", content: "earlier answer" },
+    ]);
+    expect(readSessionMessages(session.sessionId, { env })).toEqual([
+      { role: "user", content: "earlier question" },
+      { role: "assistant", content: "earlier answer" },
+    ]);
+    // The fork supersedes the source, so /sessions lists one row, not a nearly
+    // identical duplicate.
+    expect(session.listSessions().map((item) => item.id)).toEqual([snapshot.id]);
+    expect(readSessionMessages("parent12", { env })).toEqual([]);
+    expect(readSessionTitle("parent12", { env })).toBeUndefined();
   });
 
   test("renames and deletes saved sessions, rotating away from the active one", () => {

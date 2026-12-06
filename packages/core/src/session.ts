@@ -43,6 +43,19 @@ export interface SessionSummary {
   title?: string;
 }
 
+/** A point in a saved conversation that a fork can start from. */
+export interface SessionTurn {
+  /** 1-based position of the prompt among the session's user turns. */
+  index: number;
+  /**
+   * Messages recorded up to and including this turn's answers. Forking with
+   * this value keeps the conversation through this turn and drops the rest.
+   */
+  retainMessages: number;
+  /** The prompt text, collapsed to one line and trimmed for the picker. */
+  preview: string;
+}
+
 export type SessionRecord =
   | SessionHeader
   | { type: "title"; at: string; title: string }
@@ -251,10 +264,16 @@ export function readSessionMessages(
   return messages;
 }
 
-/** Sums the normalized usage recorded by every completed turn in a session. */
-export function readSessionUsage(
+/**
+ * Sums the normalized usage recorded by a session's completed turns, counting
+ * only the turns that finished within the first `limit` messages when one is
+ * given. That keeps a forked-at-a-turn session's budget accounting in line with
+ * the messages it kept.
+ */
+function sessionUsage(
   id: string,
-  options: SessionLocationOptions = {},
+  limit: number | undefined,
+  options: SessionLocationOptions,
 ): NormalizedUsage {
   const usage: NormalizedUsage = {
     inputTokens: 0,
@@ -263,8 +282,20 @@ export function readSessionUsage(
     cachedInputTokens: 0,
     reasoningTokens: 0,
   };
+  let recorded = 0;
   for (const record of readSessionRecords(id, options)) {
+    if (record.type === "message") {
+      recorded += 1;
+      continue;
+    }
+    if (record.type === "context") {
+      recorded = record.messages.length;
+      continue;
+    }
     if (record.type !== "turn") {
+      continue;
+    }
+    if (limit !== undefined && recorded > limit) {
       continue;
     }
     usage.inputTokens += record.usage.inputTokens;
@@ -274,6 +305,62 @@ export function readSessionUsage(
     usage.reasoningTokens += record.usage.reasoningTokens;
   }
   return usage;
+}
+
+/** Sums the normalized usage recorded by every completed turn in a session. */
+export function readSessionUsage(
+  id: string,
+  options: SessionLocationOptions = {},
+): NormalizedUsage {
+  return sessionUsage(id, undefined, options);
+}
+
+const TURN_PREVIEW_CHARS = 80;
+
+function turnPreview(message: AgentMessage): string {
+  if (message.role !== "user") {
+    return "";
+  }
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(" ");
+  const single = text.replace(/\s+/g, " ").trim();
+  return single.length > TURN_PREVIEW_CHARS
+    ? `${single.slice(0, TURN_PREVIEW_CHARS - 1)}…`
+    : single;
+}
+
+/**
+ * The user turns of a saved conversation, oldest first. Each entry describes a
+ * point the session can be forked at: `retainMessages` keeps that turn and
+ * everything before it, dropping the answers that followed.
+ */
+export function listSessionTurns(
+  id: string,
+  options: SessionLocationOptions = {},
+): SessionTurn[] {
+  const messages = readSessionMessages(id, options);
+  const turns: SessionTurn[] = [];
+  for (let position = 0; position < messages.length; position += 1) {
+    const message = messages[position];
+    if (message === undefined || message.role !== "user") {
+      continue;
+    }
+    let end = messages.length;
+    for (let next = position + 1; next < messages.length; next += 1) {
+      if (messages[next]?.role === "user") {
+        end = next;
+        break;
+      }
+    }
+    turns.push({
+      index: turns.length + 1,
+      retainMessages: end,
+      preview: turnPreview(message),
+    });
+  }
+  return turns;
 }
 
 export function readSessionApprovals(
@@ -333,6 +420,63 @@ export function renameSession(
     { encoding: "utf8", mode: 0o600 },
   );
   utimesSync(path, stats.atime, stats.mtime);
+}
+
+/** Metadata for the new session; the fork always gets a freshly generated id. */
+export interface ForkSessionOptions extends Omit<FileSessionStoreOptions, "id"> {
+  /**
+   * How many of the source's replayed messages the fork keeps, counting from
+   * the oldest. Defaults to the whole conversation. Pass a
+   * `SessionTurn.retainMessages` value to fork at a turn; anything else may cut
+   * the history mid-turn and leave a dangling tool call.
+   */
+  retainMessages?: number;
+}
+
+/**
+ * Copies a saved conversation into a new session, leaving the original intact.
+ *
+ * The fork inherits the replayed messages (including a compacted context), the
+ * session-scoped permission grants, and the usage of the turns it kept, so the
+ * continuation keeps the same budget accounting. A missing source yields an
+ * empty session: forking a conversation that was never saved has nothing to
+ * copy, which keeps `/fork` usable on a brand-new session.
+ *
+ * `retainMessages` truncates the copy at an earlier turn, which is how `/fork`
+ * rewinds: the fork keeps the history through the chosen turn and the caller
+ * drops the superseded tail. A fork that drops turns also drops the title,
+ * because that title names messages the fork no longer has; the continuation
+ * names itself from what it does next instead of inheriting a stale name that
+ * would list two conversations under one title.
+ */
+export function forkSession(
+  sourceId: string,
+  options: ForkSessionOptions,
+): FileSessionStore {
+  const { retainMessages, ...store } = options;
+  const messages = readSessionMessages(sourceId, options);
+  const retained =
+    retainMessages === undefined ? messages : messages.slice(0, Math.max(0, retainMessages));
+  const dropped = retained.length < messages.length;
+  const title = dropped ? undefined : readSessionTitle(sourceId, options);
+  const approvals = readSessionApprovals(sourceId, options);
+  const limit = retainMessages === undefined ? undefined : retained.length;
+  const usage = sessionUsage(sourceId, limit, options);
+
+  const fork = new FileSessionStore(store);
+  if (retained.length > 0) {
+    fork.appendContext(retained);
+  }
+  if (title !== undefined) {
+    fork.setTitle(title);
+  }
+  for (const rule of approvals) {
+    fork.appendApproval(rule);
+  }
+  if (usage.totalTokens > 0) {
+    fork.appendTurn({ stopReason: "fork", steps: 0, usage });
+  }
+  return fork;
 }
 
 export class FileSessionStore {

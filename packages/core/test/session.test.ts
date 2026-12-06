@@ -5,9 +5,11 @@ import { join } from "node:path";
 import {
   FileSessionStore,
   deleteSession,
+  forkSession,
   latestSessionId,
   listSessionIds,
   listSessions,
+  listSessionTurns,
   readSessionApprovals,
   readSessionMessages,
   readSessionRecords,
@@ -289,5 +291,161 @@ describe("FileSessionStore", () => {
     const options = location(makeTempDir());
     expect(readSessionMessages("missing", options)).toEqual([]);
     expect(() => sessionFilePath("../escape", options)).toThrow(/Invalid session id/);
+  });
+});
+
+function metadataFor(id: string) {
+  return { id, cwd: "/work", model: "m", provider: "mock" } as const;
+}
+
+describe("listSessionTurns", () => {
+  test("collapses multi-part prompts into one preview line", () => {
+    const options = location(makeTempDir());
+    const store = new FileSessionStore({ ...options, ...metadataFor("turny001") });
+    store.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: "  explain\n\nthis   file " },
+        { type: "file", mediaType: "image/png", data: { type: "data", data: "AAAA" } },
+      ],
+    });
+    store.appendMessage({ role: "assistant", content: "ok" });
+    store.appendMessage({ role: "user", content: "x".repeat(200) });
+
+    const turns = listSessionTurns("turny001", options);
+
+    expect(turns).toHaveLength(2);
+    expect(turns[0]?.preview).toBe("explain this file");
+    expect(turns[1]?.preview).toHaveLength(80);
+    expect(turns[1]?.preview.endsWith("…")).toBe(true);
+    // A turn keeps its own prompt and answers, stopping before the next prompt.
+    expect(turns[0]?.retainMessages).toBe(2);
+    expect(turns[1]?.retainMessages).toBe(3);
+  });
+
+  test("returns no turns for a session with no prompts", () => {
+    const options = location(makeTempDir());
+    expect(listSessionTurns("missing", options)).toEqual([]);
+  });
+});
+
+describe("forkSession", () => {
+  const metadata = { cwd: "/work", model: "m", provider: "mock" } as const;
+
+  test("copies the conversation, title, grants, and usage into a new session", () => {
+    const options = location(makeTempDir());
+    const source = new FileSessionStore({ ...options, ...metadata, id: "original" });
+    source.appendMessage({ role: "user", content: "old question" });
+    source.appendMessage({ role: "assistant", content: "old answer" });
+    source.appendContext([{ role: "user", content: "[Context summary]\n\nold summary" }]);
+    source.appendMessage({ role: "user", content: "recent question" });
+    source.setTitle("Original task");
+    source.appendApproval({
+      action: "edit",
+      resource: "/work/*",
+      effect: "allow" as const,
+    });
+    source.appendTurn({ stopReason: "model", steps: 2, usage: usage(5, 6) });
+
+    const fork = forkSession("original", { ...options, ...metadata });
+
+    expect(fork.id).not.toBe("original");
+    // The compacted replay is copied as a context record, not as the stale
+    // pre-compaction messages.
+    expect(readSessionMessages(fork.id, options)).toEqual([
+      { role: "user", content: "[Context summary]\n\nold summary" },
+      { role: "user", content: "recent question" },
+    ]);
+    expect(readSessionTitle(fork.id, options)).toBe("Original task");
+    expect(readSessionApprovals(fork.id, options)).toEqual([
+      { action: "edit", resource: "/work/*", effect: "allow" },
+    ]);
+    expect(readSessionUsage(fork.id, options)).toEqual(usage(5, 6));
+
+    // Continuing on the fork appends after the copied context...
+    fork.appendMessage({ role: "assistant", content: "branched answer" });
+    expect(readSessionMessages(fork.id, options)).toEqual([
+      { role: "user", content: "[Context summary]\n\nold summary" },
+      { role: "user", content: "recent question" },
+      { role: "assistant", content: "branched answer" },
+    ]);
+
+    // ...while the source keeps its own records and the fork shows up beside it.
+    expect(listSessions(options).map((summary) => summary.id)).toEqual([
+      fork.id,
+      "original",
+    ]);
+    expect(readSessionMessages("original", options)).toEqual([
+      { role: "user", content: "[Context summary]\n\nold summary" },
+      { role: "user", content: "recent question" },
+    ]);
+  });
+
+  test("forks at a turn, dropping the later messages and their usage", () => {
+    const options = location(makeTempDir());
+    const source = new FileSessionStore({ ...options, ...metadata, id: "original" });
+    source.appendMessage({ role: "user", content: "first question" });
+    source.appendMessage({ role: "assistant", content: "first answer" });
+    source.appendTurn({ stopReason: "model", steps: 1, usage: usage(1, 2) });
+    source.appendMessage({ role: "user", content: "second question" });
+    source.appendMessage({ role: "assistant", content: "second answer" });
+    source.appendTurn({ stopReason: "model", steps: 1, usage: usage(30, 40) });
+
+    const turns = listSessionTurns("original", options);
+    expect(turns.map((turn) => turn.index)).toEqual([1, 2]);
+    expect(turns.map((turn) => turn.retainMessages)).toEqual([2, 4]);
+    expect(turns.map((turn) => turn.preview)).toEqual(["first question", "second question"]);
+
+    const fork = forkSession("original", {
+      ...options,
+      ...metadata,
+      retainMessages: turns[0]!.retainMessages,
+    });
+
+    expect(readSessionMessages(fork.id, options)).toEqual([
+      { role: "user", content: "first question" },
+      { role: "assistant", content: "first answer" },
+    ]);
+    // Only the turn that finished inside the kept prefix counts toward the bill.
+    expect(readSessionUsage(fork.id, options)).toEqual(usage(1, 2));
+
+    // The source is untouched: both turns are still there.
+    expect(readSessionMessages("original", options)).toHaveLength(4);
+    expect(readSessionUsage("original", options)).toEqual(usage(31, 42));
+  });
+
+  test("drops the source title when the fork rewinds past it", () => {
+    const options = location(makeTempDir());
+    const source = new FileSessionStore({ ...options, ...metadata, id: "titled01" });
+    source.appendMessage({ role: "user", content: "fix the parser" });
+    source.appendMessage({ role: "assistant", content: "done" });
+    source.appendMessage({ role: "user", content: "now rewrite the docs" });
+    source.appendMessage({ role: "assistant", content: "done" });
+    source.setTitle("Fix the parser and rewrite the docs");
+
+    const fork = forkSession("titled01", {
+      ...options,
+      ...metadata,
+      retainMessages: 2,
+    });
+
+    // The title names the dropped half, so inheriting it would list the fork
+    // and the conversation it was cut from under one indistinguishable name.
+    expect(readSessionTitle(fork.id, options)).toBeUndefined();
+
+    // Keeping every turn keeps the name: nothing it describes went away.
+    const whole = forkSession("titled01", { ...options, ...metadata, retainMessages: 4 });
+    expect(readSessionTitle(whole.id, options)).toBe("Fix the parser and rewrite the docs");
+  });
+
+  test("forks an unsaved conversation into an empty session", () => {
+    const options = location(makeTempDir());
+
+    const fork = forkSession("missing", { ...options, ...metadata });
+
+    expect(fork.id).toMatch(/^[0-9a-f-]{8}$/);
+    expect(readSessionMessages(fork.id, options)).toEqual([]);
+    // Nothing to copy means no session file until the fork is used.
+    expect(listSessionIds(options)).toEqual([]);
   });
 });

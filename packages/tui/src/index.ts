@@ -2,6 +2,8 @@ import type { TuiOptions } from "./types";
 
 export type {
   TuiController,
+  TuiForkRequest,
+  TuiForkTurn,
   TuiModelSummary,
   TuiOptions,
   TuiPermissionChoice,

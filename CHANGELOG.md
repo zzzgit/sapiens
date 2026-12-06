@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- The sidebar footer names the checked-out branch after the working directory,
+  `~/Desktop/projects/sapiens: main`, so the project and its branch read as one
+  line. The suffix is omitted outside a git repository; the path was already
+  `~`-shortened, and long values are clipped by the sidebar's width as before.
+- The sidebar title now sits above the scroll box instead of inside it, matching
+  opencode: it stays pinned while the Context, Todo, and Modified files sections
+  scroll under it.
+- `/fork` opens a turn picker and restarts the conversation from the chosen
+  turn: the fork keeps the replay through that turn, the later turns leave the
+  transcript, and the superseded original is deleted so `/sessions` does not
+  list a near-identical duplicate. The fork inherits the replayed messages
+  (including a compacted context), the session-scoped grants, and the usage of
+  the retained turns, so approvals and the context/cost meters carry over. The
+  command is refused while a turn is running. Adds
+  `listSessionTurns`/`SessionTurn` and `ForkSessionOptions.retainMessages` to
+  core, and `listForkTurns` plus the `TuiForkRequest` argument of `forkSession`
+  to `TuiController`.
+- Forked and other untitled sessions no longer share one name. A fork that
+  drops turns drops the source title too, because that title names messages the
+  fork no longer has; the continuation is titled by its next prompt, which is
+  told the name it replaced so it cannot echo it. Titles are generated from the
+  conversation's opening message rather than whichever prompt triggered the
+  call, framed as text to name (the framing the model needs to stop answering
+  the message instead of titling it), capped at 2k characters. A session that
+  still has no title is listed in `/sessions` as `<project root> · <HH:MM>` of
+  its creation, the fallback opencode uses, so duplicates stay distinguishable.
 - The sidebar `Modified files` list now follows the net effect of a session
   instead of the tool calls alone, matching opencode. Each file is snapshotted
   just before the first `edit`/`write` that touches it and compared against the

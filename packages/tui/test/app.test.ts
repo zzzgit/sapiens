@@ -944,6 +944,27 @@ describe("App", () => {
     }
   });
 
+  test("/sessions names an untitled session after its project and time", async () => {
+    const { sessionListController, renderApp } = await import("./app.render");
+    const controller = sessionListController({ untitled: true });
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("/sessions");
+      setup.mockInput.pressEnter();
+      const list = await setup.waitForFrame((value) => value.includes("rewound-project"), {
+        maxPasses: 60,
+      });
+
+      // opencode labels an untitled session after the root it ran in, so two
+      // sessions that never earned a title stay tellable apart.
+      expect(list).toContain("rewound-project · ");
+      expect(list).not.toContain("Untitled session");
+      expect(list).toContain("First task");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
   test("/sessions filters the list as you type", async () => {
     const { sessionListController, renderApp } = await import("./app.render");
     const controller = sessionListController();
@@ -1243,6 +1264,77 @@ describe("App", () => {
     }
   });
 
+  test("/fork opens a turn picker and rewinds the transcript to the chosen turn", async () => {
+    const { forkingController, renderApp } = await import("./app.render");
+    const controller = forkingController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("inspect src");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("Done."), { maxPasses: 60 });
+      expect(controller.forks).toEqual([]);
+
+      await setup.mockInput.typeText("/fork");
+      setup.mockInput.pressEnter();
+      const picker = await setup.waitForFrame((value) => value.includes("Fork at a turn"), {
+        maxPasses: 60,
+      });
+      expect(picker).toContain("first question");
+      expect(picker).toContain("second question");
+      // Forking has not happened yet: /fork only opens the picker.
+      expect(controller.forks).toEqual([]);
+
+      // The first turn is highlighted, so Enter forks there.
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame(
+        (value) => value.includes("forked at turn 1 into session forked01"),
+        { maxPasses: 60 },
+      );
+
+      expect(controller.forks).toEqual([2]);
+      // The transcript is rebuilt from the retained history, so the dropped
+      // tail leaves the screen instead of staying behind.
+      expect(frame).toContain("first question");
+      expect(frame).toContain("First answer.");
+      expect(frame).not.toContain("second question");
+      expect(frame).not.toContain("inspect src");
+      expect(setup.renderer.currentFocusedEditor?.plainText).toBe("");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("escape closes the fork picker without forking", async () => {
+    const { forkingController, renderApp } = await import("./app.render");
+    const controller = forkingController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("inspect src");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("Done."), { maxPasses: 60 });
+
+      await setup.mockInput.typeText("/fork");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("Fork at a turn"), { maxPasses: 60 });
+
+      setup.mockInput.pressEscape();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const frame = await setup.waitForFrame((value) => !value.includes("Fork at a turn"), {
+        maxPasses: 60,
+      });
+
+      expect(controller.forks).toEqual([]);
+      // The conversation is untouched and the composer is usable again.
+      expect(frame).toContain("inspect src");
+      expect(frame).toContain("Done.");
+      expect(setup.renderer.currentFocusedRenderable?.constructor.name).toBe(
+        "TextareaRenderable",
+      );
+    } finally {
+      await setup.dispose();
+    }
+  });
+
   test("up and down arrows browse prompt history from the composer edges", async () => {
     const { fakeController, renderApp } = await import("./app.render");
     const { createPromptHistory } = await import("../src/history");
@@ -1416,6 +1508,35 @@ describe("App", () => {
       });
 
       expect(controller.resets).toBe(0);
+      expect(frame).toContain("First done.");
+    } finally {
+      setup.mockInput.pressEscape();
+      await setup.dispose();
+    }
+  });
+
+  test("/fork is ignored while a turn is running", async () => {
+    const { abortableController, renderApp } = await import("./app.render");
+    const controller = abortableController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("one");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First done."), {
+        maxPasses: 60,
+      });
+
+      await setup.mockInput.typeText("two");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.turns === 2);
+
+      await setup.mockInput.typeText("/fork");
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame((value) => value.includes("/fork ignored"), {
+        maxPasses: 60,
+      });
+
+      expect(controller.forks).toBe(0);
       expect(frame).toContain("First done.");
     } finally {
       setup.mockInput.pressEscape();
