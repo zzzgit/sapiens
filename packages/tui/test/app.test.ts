@@ -49,13 +49,69 @@ function renderedText(node: Renderable): string {
 }
 
 describe("App", () => {
-  test("renders the status, transcript, and input hints", async () => {
+  test("renders the transcript and prompt model info without an idle status", async () => {
     const { fakeController, renderShell } = await import("./app.render");
     const frame = await renderShell(fakeController());
     expect(frame).toContain("Sapiens 0.1.0");
-    expect(frame).toContain("mock/model");
-    expect(frame).toContain("abc12345");
-    expect(frame).toContain("Enter send");
+    expect(frame).not.toContain("ready");
+    expect(frame).toContain("model mock");
+    expect(frame).toContain("Ask anything");
+  });
+
+  test("clicking any part of the prompt card focuses the input", async () => {
+    const { fakeController, renderApp } = await import("./app.render");
+    const setup = await renderApp(fakeController());
+    try {
+      await setup.flush();
+      const lines = setup.captureCharFrame().split("\n");
+      const inputRow = lines.findIndex((line) => line.includes("Ask anything"));
+      expect(inputRow).toBeGreaterThan(0);
+
+      await setup.mockMouse.click(10, 3);
+      await setup.flush();
+      expect(setup.renderer.currentFocusedRenderable?.constructor.name).not.toBe(
+        "TextareaRenderable",
+      );
+
+      // Padding rows above and below the textarea line are part of the same card.
+      for (const row of [inputRow - 1, inputRow + 1, inputRow + 2]) {
+        await setup.mockMouse.click(10, 3);
+        await setup.flush();
+        await setup.mockMouse.click(10, row);
+        await setup.flush();
+        expect(setup.renderer.currentFocusedRenderable?.constructor.name).toBe(
+          "TextareaRenderable",
+        );
+      }
+
+      setup.mockInput.typeText("focus works");
+      await setup.flush();
+      expect(setup.captureCharFrame()).toContain("focus works");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("shows the working status and interrupt hint below the prompt while busy", async () => {
+    const { abortableController, renderApp } = await import("./app.render");
+    const controller = abortableController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("one");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First done."), { maxPasses: 60 });
+
+      await setup.mockInput.typeText("two");
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame(
+        (value) => value.includes("working…") && value.includes("esc interrupt"),
+      );
+      expect(frame).toContain("working…");
+      expect(frame).toContain("esc interrupt");
+    } finally {
+      setup.mockInput.pressEscape();
+      await setup.dispose();
+    }
   });
 
   test("shows an inline permission modal and approves with y", async () => {
@@ -142,6 +198,29 @@ describe("App", () => {
       expect(frame).toMatch(/▣ model · \d+(ms|\.\ds)/);
       const footer = frame.split("\n").find((line) => line.includes("▣ model"));
       expect(footer?.indexOf("▣")).toBe(5);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("shows editing while a file-editing tool runs", async () => {
+    const { editingController, renderApp } = await import("./app.render");
+    const controller = editingController();
+    const setup = await renderApp(controller);
+    try {
+      await setup.mockInput.typeText("edit the file");
+      setup.mockInput.pressEnter();
+      const frame = await setup.waitForFrame(
+        (value) => value.includes("editing…") && value.includes("esc interrupt"),
+        { maxPasses: 60 },
+      );
+      expect(frame).toContain("editing…");
+
+      controller.release();
+      const done = await setup.waitForFrame((value) => value.includes("▣ model · "), {
+        maxPasses: 60,
+      });
+      expect(done).not.toContain("editing…");
     } finally {
       await setup.dispose();
     }
@@ -325,6 +404,60 @@ describe("App", () => {
     }
   });
 
+  test("keeps the prompt footer out from under the sidebar", async () => {
+    const { abortableController, renderApp } = await import("./app.render");
+    const controller = abortableController();
+    const setup = await renderApp(controller, {}, { width: 140, height: 30 });
+    try {
+      await setup.mockInput.typeText("one");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.prompts.length === 1);
+      await setup.waitForFrame((value) => value.includes("First done."), { maxPasses: 60 });
+      await setup.mockInput.typeText("two");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.prompts.length === 2);
+      await setup.flush();
+
+      const lines = setup.captureCharFrame().split("\n");
+      const footer = lines.findIndex((line) => line.includes("esc interrupt"));
+      expect(footer).toBeGreaterThanOrEqual(0);
+      const sidebar = lines.find((line) => line.includes("Context"))!;
+      const sidebarCol = sidebar.indexOf("Context") - 2;
+      const escCol = lines[footer]!.indexOf("esc interrupt");
+      expect(escCol + "esc interrupt".length).toBeLessThanOrEqual(sidebarCol);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("reserves the status row so the prompt does not move when busy", async () => {
+    const { abortableController, renderApp } = await import("./app.render");
+    const controller = abortableController();
+    const setup = await renderApp(controller, {}, { width: 80, height: 24 });
+    try {
+      await setup.flush();
+      const idle = setup.captureCharFrame();
+
+      await setup.mockInput.typeText("one");
+      setup.mockInput.pressEnter();
+      await setup.waitForFrame((value) => value.includes("First done."), { maxPasses: 60 });
+
+      await setup.mockInput.typeText("two");
+      setup.mockInput.pressEnter();
+      const busy = await setup.waitForFrame((value) => value.includes("working…"), {
+        maxPasses: 60,
+      });
+
+      const promptRow = (frame: string): number =>
+        frame.split("\n").findIndex((line) => line.includes("model mock"));
+      expect(promptRow(idle)).toBeGreaterThanOrEqual(0);
+      expect(promptRow(busy)).toBe(promptRow(idle));
+    } finally {
+      setup.mockInput.pressEscape();
+      await setup.dispose();
+    }
+  });
+
   test("lists modified files in the sidebar", async () => {
     const { renderWideModifiedFiles } = await import("./app.render");
     const frame = await renderWideModifiedFiles();
@@ -483,6 +616,7 @@ describe("App", () => {
       expect(clipboard.writes).toEqual(["Done."]);
       const after = setup.captureCharFrame();
       expect(after).not.toContain("copied");
+      expect(after).not.toContain("ready");
     } finally {
       await setup.dispose();
     }
@@ -556,7 +690,7 @@ describe("App", () => {
 
       const promptRow = idleFrame
         .split("\n")
-        .findIndex((line) => line.includes("Ask sapiens to inspect the workspace"));
+        .findIndex((line) => line.includes("Ask anything"));
       await setup.mockMouse.click(6, promptRow);
       await setup.flush();
       await setup.mockInput.typeText("two");

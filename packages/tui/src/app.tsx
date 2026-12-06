@@ -86,6 +86,11 @@ const LEFT_BORDER_CHARS = {
   cross: "",
 };
 
+const PROMPT_BORDER_CHARS = {
+  ...LEFT_BORDER_CHARS,
+  bottomLeft: "╹",
+};
+
 function welcome(version: string): TranscriptState {
   return appendNotice(
     emptyTranscript(),
@@ -185,15 +190,24 @@ export function App(props: AppProps): JSX.Element {
     setStatus("aborting…");
   }
 
+  const dimensions = useTerminalDimensions();
   const cost = createMemo(() => formatCost(usage(), props.controller.model.pricing));
   const cwd = createMemo(() => displayPath(props.controller.cwd));
-  const dimensions = useTerminalDimensions();
   const modifiedFileTracker = createModifiedFileTracker();
   const modifiedFiles = createMemo<readonly ModifiedFile[]>(() =>
     modifiedFileTracker.collect(state().entries, props.controller.cwd),
   );
   const todos = createMemo(() => collectTodos(state().entries));
   const sidebarVisible = createMemo(() => dimensions().width > SIDEBAR_BREAKPOINT);
+  const editing = createMemo(() =>
+    state().entries.some(
+      (entry) =>
+        entry.kind === "tool" && entry.status === "running" && EDIT_TOOL_NAMES.has(entry.name),
+    ),
+  );
+  const activity = createMemo(() =>
+    editing() && status() === "working…" ? "editing…" : status(),
+  );
   const update = (event: Parameters<typeof applyTranscriptEvent>[1]): void => {
     if (event.type === "tool.start" && EDIT_TOOL_NAMES.has(event.name)) {
       // Snapshot before the tool runs so a later restore or deletion can be
@@ -203,7 +217,6 @@ export function App(props: AppProps): JSX.Element {
     if (event.type === "tool.start" || event.type === "tool.end") {
       modifiedFileTracker.invalidate();
     }
-
     setState((current) => applyTranscriptEvent(current, event));
   };
 
@@ -436,18 +449,18 @@ export function App(props: AppProps): JSX.Element {
   return (
     <box flexDirection="row" width="100%" height="100%" backgroundColor={props.theme.bg}>
       <box flexDirection="column" flexGrow={1} height="100%">
-        <scrollbox
-          flexGrow={1}
-          width="100%"
-          stickyScroll
-          stickyStart="bottom"
-          paddingX={TRANSCRIPT_PADDING_X}
-          paddingTop={1}
-          paddingBottom={1}
-          verticalScrollbarOptions={{
-            visible: false,
-          }}
-        >
+          <scrollbox
+            flexGrow={1}
+            width="100%"
+            stickyScroll
+            stickyStart="bottom"
+            paddingX={TRANSCRIPT_PADDING_X}
+            paddingTop={1}
+            paddingBottom={1}
+            verticalScrollbarOptions={{
+              visible: false,
+            }}
+          >
           <Index each={state().entries}>
             {(entry) => (
               <EntryView
@@ -460,7 +473,6 @@ export function App(props: AppProps): JSX.Element {
               />
             )}
           </Index>
-          {busy() ? <text fg={props.theme.muted}>working…</text> : null}
         </scrollbox>
 
         {sidebarVisible() ? null : (
@@ -480,7 +492,6 @@ export function App(props: AppProps): JSX.Element {
         {pendingApproval() !== undefined ? (
           <box
             flexDirection="column"
-            width="100%"
             flexShrink={0}
             marginX={TRANSCRIPT_PADDING_X}
             marginBottom={1}
@@ -503,44 +514,69 @@ export function App(props: AppProps): JSX.Element {
         ) : null}
 
         <box
-          flexDirection="row"
-          width="100%"
+          flexDirection="column"
           flexShrink={0}
-          paddingX={1}
-          justifyContent="space-between"
+          marginX={TRANSCRIPT_PADDING_X}
         >
-          <text fg={props.theme.muted}>
-            {status()} · {props.controller.model.id} · {props.controller.sessionId} · {cwd()}
-            {props.controller.branch !== undefined ? ` (${props.controller.branch})` : ""}
-          </text>
-          <text fg={props.theme.muted}>
-            {formatTokens(usage().totalTokens)} tok{cost() !== undefined ? ` · ${cost()}` : ""}
-          </text>
+          <box
+            flexDirection="column"
+            width="100%"
+            flexShrink={0}
+            backgroundColor={props.theme.element}
+            border={["left"]}
+            borderColor={props.theme.secondary}
+            customBorderChars={PROMPT_BORDER_CHARS}
+            paddingLeft={2}
+            paddingRight={2}
+            paddingTop={1}
+            paddingBottom={1}
+            onMouseDown={() => textarea?.focus()}
+          >
+            <textarea
+              ref={(element) => {
+                textarea = element;
+              }}
+              flexGrow={1}
+              height={inputLines()}
+              initialValue=""
+              placeholder="Ask anything…"
+              focused
+              backgroundColor={props.theme.element}
+              focusedBackgroundColor={props.theme.element}
+              textColor={props.theme.fg}
+              focusedTextColor={props.theme.fg}
+              cursorColor={props.theme.fg}
+              onSubmit={() => handleSubmit()}
+              onContentChange={() => {
+                const text = textarea?.plainText ?? "";
+                setInputLines(Math.min(6, Math.max(1, text.split("\n").length)));
+              }}
+              keyBindings={KEY_BINDINGS}
+            />
+            <box flexDirection="row" flexShrink={0} gap={1} paddingTop={1}>
+              <text fg={props.theme.fg}>{modelName(props.controller.model)}</text>
+              <text fg={props.theme.muted}>{props.controller.model.provider}</text>
+            </box>
+          </box>
+          <box
+            flexDirection="column"
+            width="100%"
+            flexShrink={0}
+            paddingTop={1}
+            height={2}
+          >
+            <box flexDirection="row" width="100%" justifyContent="space-between">
+              {status() === "ready" ? <text /> : <text fg={props.theme.muted}>{activity()}</text>}
+              {busy() ? (
+                <text fg={props.theme.fg}>
+                  esc <span style={{ fg: props.theme.muted }}>interrupt</span>
+                </text>
+              ) : (
+                <text />
+              )}
+            </box>
+          </box>
         </box>
-
-        <box flexDirection="row" width="100%" flexShrink={0} paddingX={1}>
-          <text fg={props.theme.accent}>{"> "}</text>
-          <textarea
-            ref={(element) => {
-              textarea = element;
-            }}
-            flexGrow={1}
-            height={inputLines()}
-            initialValue=""
-            placeholder="Ask sapiens to inspect the workspace…"
-            focused
-            onSubmit={() => handleSubmit()}
-            onContentChange={() => {
-              const text = textarea?.plainText ?? "";
-              setInputLines(Math.min(6, Math.max(1, text.split("\n").length)));
-            }}
-            keyBindings={KEY_BINDINGS}
-          />
-        </box>
-
-        <text fg={props.theme.muted} flexShrink={0} paddingX={1}>
-          Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand
-        </text>
       </box>
       {sidebarVisible() ? (
         <Sidebar
