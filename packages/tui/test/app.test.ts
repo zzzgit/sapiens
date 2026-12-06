@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { Renderable, ScrollBoxRenderable } from "@opentui/core";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { ensureSolidTransformPlugin } from "@opentui/solid/bun-plugin";
 
@@ -32,6 +33,19 @@ async function renderDoneConversation(
   const frame = await setup.waitForFrame((value) => value.includes("Done."), { maxPasses: 60 });
   await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 40 });
   return { setup, frame };
+}
+
+/** Every renderable under `node`, so a test can locate a box by the text inside it. */
+function descendants(node: Renderable): Renderable[] {
+  const children = node.getChildren() as unknown as Renderable[];
+  return children.flatMap((child) => [child, ...descendants(child)]);
+}
+
+function renderedText(node: Renderable): string {
+  return [node, ...descendants(node)]
+    .map((child) => (child as { plainText?: string }).plainText)
+    .filter((text): text is string => typeof text === "string")
+    .join("\n");
 }
 
 describe("App", () => {
@@ -247,6 +261,187 @@ describe("App", () => {
     expect(tool).toBeDefined();
     expect(panel).toBeDefined();
     expect(tool!.bg.equals(parseColor(panel!))).toBe(true);
+  });
+
+  test("shows a right sidebar on wide terminals", async () => {
+    const { fakeController, renderWide } = await import("./app.render");
+    const frame = await renderWide(fakeController());
+    expect(frame).toContain("Context");
+    expect(frame).not.toContain("Status");
+    expect(frame).not.toContain("Keys");
+    expect(frame).toContain("Sapiens 0.1.0");
+    const context = frame.split("\n").find((line) => line.includes("Context"));
+    expect(context?.indexOf("Context")).toBeGreaterThan(96);
+    expect(frame).toContain("New session");
+    expect(frame).toContain("/tmp/project: main");
+  });
+
+  test("shows only the path when the working directory has no branch", async () => {
+    const { fakeController, renderWide } = await import("./app.render");
+    const { branch: _branch, ...controller } = fakeController();
+    const frame = await renderWide(controller);
+    expect(frame).toContain("/tmp/project");
+    expect(frame).not.toContain(": main");
+    expect(frame).not.toContain("/tmp/project:");
+  });
+
+  test("keeps the sidebar title pinned above the scrolling sections", async () => {
+    const { todosController, renderApp } = await import("./app.render");
+    const { ScrollBoxRenderable } = await import("@opentui/core");
+    const controller = todosController();
+    const setup = await renderApp(controller, {}, { width: 140, height: 14 });
+    try {
+      await setup.mockInput.typeText("inspect src");
+      setup.mockInput.pressEnter();
+      await setup.waitFor(() => controller.prompts.length > 0);
+      await setup.waitForFrame((value) => value.includes("Done."), { maxPasses: 60 });
+      await setup.waitForVisualIdle({ quietFrames: 2, maxFrames: 40 });
+
+      const boxes = descendants(setup.renderer.root).filter(
+        (node): node is ScrollBoxRenderable => node instanceof ScrollBoxRenderable,
+      );
+      const sidebar = boxes.find((box) => renderedText(box).includes("Context"));
+      expect(sidebar).toBeDefined();
+      // The sections overflow, so scrolling can carry anything inside the box off the top.
+      expect(sidebar!.scrollHeight).toBeGreaterThan(sidebar!.height);
+      // The title must live outside that box: pinned, not something that scrolls away.
+      expect(renderedText(sidebar!)).not.toContain("New session");
+
+      const pinned = setup
+        .captureCharFrame()
+        .split("\n")
+        .findIndex((line) => line.includes("New session"));
+      expect(pinned).toBeGreaterThanOrEqual(0);
+
+      sidebar!.scrollTop = sidebar!.scrollHeight;
+      await setup.flush();
+
+      const lines = setup.captureCharFrame().split("\n");
+      // Scrolled to the end, the top section is gone but the title has not moved.
+      expect(lines.some((line) => line.includes("Context"))).toBe(false);
+      expect(lines[pinned]).toContain("New session");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("lists modified files in the sidebar", async () => {
+    const { renderWideModifiedFiles } = await import("./app.render");
+    const frame = await renderWideModifiedFiles();
+    const lines = frame.split("\n");
+    const sidebar = (needle: string): boolean =>
+      lines.some((line) => line.slice(96).includes(needle));
+    expect(sidebar("src/index.ts ×2")).toBe(true);
+    expect(sidebar("src/new.ts")).toBe(true);
+    expect(sidebar("src/broken.ts")).toBe(false);
+  });
+
+  test("drops a file created and then deleted in the same session", async () => {
+    const { renderWideDeletedFile } = await import("./app.render");
+    const frame = await renderWideDeletedFile();
+    const lines = frame.split("\n");
+    const sidebar = (needle: string): boolean =>
+      lines.some((line) => line.slice(96).includes(needle));
+    // A pre-existing file changed and then deleted keeps its row: the deletion
+    // is itself the change.
+    expect(sidebar("src/keep.ts")).toBe(true);
+    expect(sidebar("src/scratch.ts")).toBe(false);
+  });
+
+  test("drops a file edited back to its original contents", async () => {
+    const { renderWideRestoredFile } = await import("./app.render");
+    const frame = await renderWideRestoredFile();
+    const lines = frame.split("\n");
+    const sidebar = (needle: string): boolean =>
+      lines.some((line) => line.slice(96).includes(needle));
+    expect(sidebar("src/other.ts")).toBe(true);
+    expect(sidebar("src/config.ts")).toBe(false);
+  });
+
+  test("renders modified file paths muted below the section title", async () => {
+    const { renderWideModifiedFilesSpans } = await import("./app.render");
+    const { resolveTheme } = await import("../src/theme");
+    const { parseColor } = await import("@opentui/core");
+    const spans = await renderWideModifiedFilesSpans();
+    const theme = resolveTheme("dark", {});
+    const SIDEBAR_START = 96;
+    const lineOf = (needle: string) => {
+      const line = spans.lines.find((item) =>
+        item.spans
+          .map((span) => span.text)
+          .join("")
+          .slice(SIDEBAR_START)
+          .includes(needle),
+      );
+      expect(line).toBeDefined();
+      return line!;
+    };
+    const title = lineOf("Modified files").spans.find((span) =>
+      span.text.includes("Modified files"),
+    );
+    const file = lineOf("src/index.ts ×2").spans.find((span) =>
+      span.text.includes("src/index.ts"),
+    );
+
+    expect(title!.fg.equals(parseColor(theme.fg!))).toBe(true);
+    expect(file!.fg.equals(parseColor(theme.muted!))).toBe(true);
+    expect(file!.fg.equals(title!.fg)).toBe(false);
+  });
+
+  test("lists todos in the sidebar", async () => {
+    const { todosController, renderWideTodos } = await import("./app.render");
+    const frame = await renderWideTodos(todosController());
+    const sidebar = (needle: string): boolean =>
+      frame
+        .split("\n")
+        .some((line) => line.slice(96).includes(needle));
+    expect(sidebar("Todo")).toBe(true);
+    expect(sidebar("[✓] Write the parser")).toBe(true);
+    expect(sidebar("[•] Add sidebar tests")).toBe(true);
+    expect(sidebar("[ ] Record it in the changelog")).toBe(true);
+  });
+
+  test("hides the todo section once every task is completed", async () => {
+    const { todosController, renderWideTodos } = await import("./app.render");
+    const frame = await renderWideTodos(todosController("done"));
+    const sidebar = (needle: string): boolean =>
+      frame
+        .split("\n")
+        .some((line) => line.slice(96).includes(needle));
+    expect(sidebar("Todo")).toBe(false);
+    expect(sidebar("Write the parser")).toBe(false);
+  });
+
+  test("renders the in-progress todo in the warning color and the rest muted", async () => {
+    const { todosController, renderWideTodosSpans } = await import("./app.render");
+    const { resolveTheme } = await import("../src/theme");
+    const { parseColor } = await import("@opentui/core");
+    const spans = await renderWideTodosSpans(todosController());
+    const theme = resolveTheme("dark", {});
+    const SIDEBAR_START = 96;
+    const spanOf = (needle: string) => {
+      const line = spans.lines.find((item) =>
+        item.spans
+          .map((span) => span.text)
+          .join("")
+          .slice(SIDEBAR_START)
+          .includes(needle),
+      );
+      expect(line).toBeDefined();
+      const span = line!.spans.find((item) => item.text.includes(needle));
+      expect(span).toBeDefined();
+      return span!;
+    };
+
+    expect(spanOf("Add sidebar tests").fg.equals(parseColor(theme.warn!))).toBe(true);
+    expect(spanOf("Write the parser").fg.equals(parseColor(theme.muted!))).toBe(true);
+    expect(spanOf("Record it in the changelog").fg.equals(parseColor(theme.muted!))).toBe(true);
+  });
+
+  test("shows a generated conversation title in the sidebar", async () => {
+    const { titleController, renderWideConversation } = await import("./app.render");
+    const frame = await renderWideConversation(titleController());
+    expect(frame).toContain("Inspect source");
   });
 
   test("copies the transcript selection on mouse up", async () => {

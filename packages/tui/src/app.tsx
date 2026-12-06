@@ -14,7 +14,7 @@ import {
   type TextareaRenderable,
   type TreeSitterClient,
 } from "@opentui/core";
-import { useKeyboard, useRenderer } from "@opentui/solid";
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid";
 import { EventBus, type AgentEvents } from "@sapiens/core";
 import {
   ZERO_USAGE,
@@ -24,10 +24,17 @@ import {
   formatDuration,
   formatTimestamp,
   formatTokens,
+  summarizeToolInput,
   truncateOutput,
 } from "./format";
 import { buildSyntaxStyles, type Theme } from "./theme";
+import { collectTodos, todoMarker, type TodoItem } from "./todos";
 import { createClipboard, type Clipboard } from "./clipboard";
+import {
+  EDIT_TOOL_NAMES,
+  createModifiedFileTracker,
+  type ModifiedFile,
+} from "./modified-files";
 import { copySelection } from "./selection";
 import {
   appendError,
@@ -61,6 +68,8 @@ const HELP =
 
 const TRANSCRIPT_PADDING_X = 2;
 const BODY_INDENT = 3;
+const SIDEBAR_WIDTH = 42;
+const SIDEBAR_BREAKPOINT = 120;
 const COPY_STATUS_MS = 1500;
 
 const LEFT_BORDER_CHARS = {
@@ -108,6 +117,7 @@ export function App(props: AppProps): JSX.Element {
   const [state, setState] = createSignal<TranscriptState>(welcome(props.version));
   const [busy, setBusy] = createSignal(false);
   const [status, setStatus] = createSignal("ready");
+  const [title, setTitle] = createSignal<string | undefined>(props.controller.title);
   const [usage, setUsage] = createSignal<TuiUsage>({ ...ZERO_USAGE });
   const [inputLines, setInputLines] = createSignal(1);
   const [pendingApproval, setPendingApproval] = createSignal<PendingApproval>();
@@ -177,7 +187,23 @@ export function App(props: AppProps): JSX.Element {
 
   const cost = createMemo(() => formatCost(usage(), props.controller.model.pricing));
   const cwd = createMemo(() => displayPath(props.controller.cwd));
+  const dimensions = useTerminalDimensions();
+  const modifiedFileTracker = createModifiedFileTracker();
+  const modifiedFiles = createMemo<readonly ModifiedFile[]>(() =>
+    modifiedFileTracker.collect(state().entries, props.controller.cwd),
+  );
+  const todos = createMemo(() => collectTodos(state().entries));
+  const sidebarVisible = createMemo(() => dimensions().width > SIDEBAR_BREAKPOINT);
   const update = (event: Parameters<typeof applyTranscriptEvent>[1]): void => {
+    if (event.type === "tool.start" && EDIT_TOOL_NAMES.has(event.name)) {
+      // Snapshot before the tool runs so a later restore or deletion can be
+      // measured against the file as this session found it.
+      modifiedFileTracker.capture(props.controller.cwd, summarizeToolInput(event.input));
+    }
+    if (event.type === "tool.start" || event.type === "tool.end") {
+      modifiedFileTracker.invalidate();
+    }
+
     setState((current) => applyTranscriptEvent(current, event));
   };
 
@@ -325,6 +351,9 @@ export function App(props: AppProps): JSX.Element {
         signal: controller.signal,
         approve: requestApproval,
       });
+      if (result.title !== undefined) {
+        setTitle(result.title);
+      }
       setUsage((current) => addUsage(current, result.usage));
       const durationMs = performance.now() - startedAt;
       const turnCost =
@@ -405,97 +434,257 @@ export function App(props: AppProps): JSX.Element {
   }
 
   return (
-    <box flexDirection="column" width="100%" height="100%" backgroundColor={props.theme.bg}>
-      <scrollbox
-        flexGrow={1}
-        width="100%"
-        stickyScroll
-        stickyStart="bottom"
-        paddingX={TRANSCRIPT_PADDING_X}
-        paddingTop={1}
-        paddingBottom={1}
-        verticalScrollbarOptions={{
-          visible: false,
-        }}
-      >
-        <Index each={state().entries}>
-          {(entry) => (
-            <EntryView
-              entry={entry()}
-              theme={props.theme}
-              model={props.controller.model}
-              syntaxStyle={syntaxStyle}
-              treeSitterClient={props.treeSitterClient}
-              streaming={busy() && state().currentAssistant === entry().id}
-            />
-          )}
-        </Index>
-        {busy() ? <text fg={props.theme.muted}>working…</text> : null}
-      </scrollbox>
+    <box flexDirection="row" width="100%" height="100%" backgroundColor={props.theme.bg}>
+      <box flexDirection="column" flexGrow={1} height="100%">
+        <scrollbox
+          flexGrow={1}
+          width="100%"
+          stickyScroll
+          stickyStart="bottom"
+          paddingX={TRANSCRIPT_PADDING_X}
+          paddingTop={1}
+          paddingBottom={1}
+          verticalScrollbarOptions={{
+            visible: false,
+          }}
+        >
+          <Index each={state().entries}>
+            {(entry) => (
+              <EntryView
+                entry={entry()}
+                theme={props.theme}
+                model={props.controller.model}
+                syntaxStyle={syntaxStyle}
+                treeSitterClient={props.treeSitterClient}
+                streaming={busy() && state().currentAssistant === entry().id}
+              />
+            )}
+          </Index>
+          {busy() ? <text fg={props.theme.muted}>working…</text> : null}
+        </scrollbox>
 
-      <box
-        flexDirection="row"
-        width="100%"
-        flexShrink={0}
-        paddingX={1}
-        justifyContent="space-between"
-      >
-        <text fg={props.theme.muted}>
-          {status()} · {props.controller.model.id} · {props.controller.sessionId} · {cwd()}
-          {props.controller.branch !== undefined ? ` (${props.controller.branch})` : ""}
-        </text>
-        <text fg={props.theme.muted}>
-          {formatTokens(usage().totalTokens)} tok{cost() !== undefined ? ` · ${cost()}` : ""}
-        </text>
-      </box>
+        {sidebarVisible() ? null : (
+          <box
+            flexDirection="row"
+            width="100%"
+            flexShrink={0}
+            paddingX={TRANSCRIPT_PADDING_X}
+            justifyContent="flex-end"
+          >
+            <text fg={props.theme.muted}>
+              {formatTokens(usage().totalTokens)} tokens{cost() !== undefined ? ` · ${cost()}` : ""}
+            </text>
+          </box>
+        )}
 
-      {pendingApproval() !== undefined ? (
+        {pendingApproval() !== undefined ? (
+          <box
+            flexDirection="column"
+            width="100%"
+            flexShrink={0}
+            marginX={TRANSCRIPT_PADDING_X}
+            marginBottom={1}
+            paddingX={1}
+            backgroundColor={props.theme.panel}
+            border
+            borderStyle="rounded"
+            borderColor={props.theme.warn}
+            title=" permission required "
+            titleColor={props.theme.warn}
+          >
+            <text fg={props.theme.fg} wrapMode="word">
+              {pendingApproval()!.request.tool} · {pendingApproval()!.request.action}
+            </text>
+            <text fg={props.theme.muted} wrapMode="word">
+              {pendingApproval()!.request.resource}
+            </text>
+            <text fg={props.theme.muted}>y approve once · a always (session) · n/esc reject</text>
+          </box>
+        ) : null}
+
         <box
-          flexDirection="column"
+          flexDirection="row"
           width="100%"
           flexShrink={0}
-          marginX={1}
-          marginBottom={1}
           paddingX={1}
-          border
-          borderStyle="rounded"
-          borderColor={props.theme.warn}
-          title=" permission required "
-          titleColor={props.theme.warn}
+          justifyContent="space-between"
         >
-          <text fg={props.theme.fg} wrapMode="word">
-            {pendingApproval()!.request.tool} · {pendingApproval()!.request.action}
+          <text fg={props.theme.muted}>
+            {status()} · {props.controller.model.id} · {props.controller.sessionId} · {cwd()}
+            {props.controller.branch !== undefined ? ` (${props.controller.branch})` : ""}
           </text>
-          <text fg={props.theme.muted} wrapMode="word">
-            {pendingApproval()!.request.resource}
+          <text fg={props.theme.muted}>
+            {formatTokens(usage().totalTokens)} tok{cost() !== undefined ? ` · ${cost()}` : ""}
           </text>
-          <text fg={props.theme.muted}>y approve once · a always (session) · n/esc reject</text>
         </box>
-      ) : null}
 
-      <box flexDirection="row" width="100%" flexShrink={0} paddingX={1}>
-        <text fg={props.theme.accent}>{"> "}</text>
-        <textarea
-          ref={(element) => {
-            textarea = element;
-          }}
-          flexGrow={1}
-          height={inputLines()}
-          initialValue=""
-          placeholder="Ask sapiens to inspect the workspace…"
-          focused
-          onSubmit={() => handleSubmit()}
-          onContentChange={() => {
-            const text = textarea?.plainText ?? "";
-            setInputLines(Math.min(6, Math.max(1, text.split("\n").length)));
-          }}
-          keyBindings={KEY_BINDINGS}
+        <box flexDirection="row" width="100%" flexShrink={0} paddingX={1}>
+          <text fg={props.theme.accent}>{"> "}</text>
+          <textarea
+            ref={(element) => {
+              textarea = element;
+            }}
+            flexGrow={1}
+            height={inputLines()}
+            initialValue=""
+            placeholder="Ask sapiens to inspect the workspace…"
+            focused
+            onSubmit={() => handleSubmit()}
+            onContentChange={() => {
+              const text = textarea?.plainText ?? "";
+              setInputLines(Math.min(6, Math.max(1, text.split("\n").length)));
+            }}
+            keyBindings={KEY_BINDINGS}
+          />
+        </box>
+
+        <text fg={props.theme.muted} flexShrink={0} paddingX={1}>
+          Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand
+        </text>
+      </box>
+      {sidebarVisible() ? (
+        <Sidebar
+          theme={props.theme}
+          version={props.version}
+          title={title()}
+          cwd={cwd()}
+          {...(props.controller.branch !== undefined
+            ? { branch: props.controller.branch }
+            : {})}
+          usage={usage()}
+          cost={cost()}
+          todos={todos()}
+          modifiedFiles={modifiedFiles()}
         />
+      ) : null}
+    </box>
+  );
+}
+
+interface SidebarProps {
+  theme: Theme;
+  version: string;
+  title?: string;
+  cwd: string;
+  branch?: string;
+  usage: TuiUsage;
+  cost?: string;
+  todos: TodoItem[];
+  modifiedFiles: readonly ModifiedFile[];
+}
+
+/** opencode colors the in-progress row with the warning token and the rest muted. */
+function todoColor(theme: Theme, status: TodoItem["status"]): string | undefined {
+  return status === "in_progress" ? theme.warn : theme.muted;
+}
+
+function splitSidebarPath(path: string): { dir: string; name: string } {
+  const slash = path.lastIndexOf("/");
+  if (slash < 0) {
+    return { dir: "", name: path };
+  }
+  if (slash === 0) {
+    return { dir: "/", name: path.slice(1) };
+  }
+  return { dir: `${path.slice(0, slash)}/`, name: path.slice(slash + 1) };
+}
+
+function Sidebar(props: SidebarProps): JSX.Element {
+  const theme = props.theme;
+  const path = splitSidebarPath(props.cwd);
+
+  return (
+    <box
+      width={SIDEBAR_WIDTH}
+      height="100%"
+      flexShrink={0}
+      backgroundColor={theme.panel}
+      paddingTop={1}
+      paddingBottom={1}
+      paddingLeft={2}
+      paddingRight={2}
+    >
+      <box flexDirection="column" paddingRight={1} paddingBottom={1} flexShrink={0}>
+        <text fg={theme.fg} wrapMode="word">
+          <b>{props.title ?? "New session"}</b>
+        </text>
       </box>
 
-      <text fg={props.theme.muted} flexShrink={0} paddingX={1}>
-        Enter send · Shift+Enter newline · Ctrl-C abort · Ctrl-D quit · Ctrl-O expand
-      </text>
+      <scrollbox flexGrow={1}>
+        <box flexDirection="column" gap={1}>
+          <box flexDirection="column">
+            <text fg={theme.fg}>Context</text>
+            {props.cost !== undefined ? <text fg={theme.muted}>{props.cost} spent</text> : null}
+            <text fg={theme.muted}>
+              {props.usage.cachedInputTokens > 0
+                ? [
+                    <span>{`${formatTokens(props.usage.inputTokens - props.usage.cachedInputTokens)},\t`}</span>,
+                    <span style={{ fg: theme.faint }}>
+                      {`+${formatTokens(props.usage.cachedInputTokens)} cached`}
+                    </span>,
+                  ]
+                : formatTokens(props.usage.inputTokens)}
+            </text>
+            <text fg={theme.muted}>
+              {props.usage.reasoningTokens > 0
+                ? [
+                    <span>{`${formatTokens(props.usage.outputTokens - props.usage.reasoningTokens)},\t`}</span>,
+                    <span style={{ fg: theme.faint }}>
+                      {`${formatTokens(props.usage.reasoningTokens)} reasoning`}
+                    </span>,
+                  ]
+                : formatTokens(props.usage.outputTokens)}
+            </text>
+          </box>
+
+          {props.todos.some((todo) => todo.status !== "completed") ? (
+            <box flexDirection="column">
+              <text fg={theme.fg}>Todo</text>
+              <Index each={props.todos}>
+                {(todo) => (
+                  <box flexDirection="row">
+                    <text fg={todoColor(theme, todo().status)}>{todoMarker(todo().status)} </text>
+                    <box flexGrow={1}>
+                      <text fg={todoColor(theme, todo().status)} wrapMode="word">
+                        {todo().content}
+                      </text>
+                    </box>
+                  </box>
+                )}
+              </Index>
+            </box>
+          ) : null}
+
+          {props.modifiedFiles.length > 0 ? (
+            <box flexDirection="column">
+              <text fg={theme.fg}>Modified files</text>
+              <Index each={props.modifiedFiles}>
+                {(file) => (
+                  <text fg={theme.muted} wrapMode="word">
+                    {file().path}
+                    {file().changes > 1 ? ` ×${file().changes}` : ""}
+                  </text>
+                )}
+              </Index>
+            </box>
+          ) : null}
+        </box>
+      </scrollbox>
+
+      <box flexShrink={0} gap={1} paddingTop={1}>
+        <text>
+          <span style={{ fg: theme.muted }}>{path.dir}</span>
+          <span style={{ fg: theme.fg }}>{path.name}</span>
+          {props.branch !== undefined ? (
+            <span style={{ fg: theme.muted }}>: {props.branch}</span>
+          ) : null}
+        </text>
+        <text fg={theme.muted}>
+          <span style={{ fg: theme.success }}>• </span>
+          <b style={{ fg: theme.success }}>Sapiens</b>
+          <span> {props.version}</span>
+        </text>
+      </box>
     </box>
   );
 }

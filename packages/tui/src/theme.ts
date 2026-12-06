@@ -8,6 +8,7 @@ export interface Theme {
   colors: boolean;
   fg?: string;
   muted?: string;
+  faint?: string;
   accent?: string;
   primary?: string;
   secondary?: string;
@@ -30,6 +31,7 @@ export interface Theme {
 const DARK: Omit<Theme, "name" | "colors"> = {
   fg: "#eeeeee",
   muted: "#808080",
+  faint: "#3c3c3c",
   accent: "#9d7cd8",
   primary: "#fab283",
   secondary: "#5c9cf5",
@@ -52,6 +54,7 @@ const DARK: Omit<Theme, "name" | "colors"> = {
 const LIGHT: Omit<Theme, "name" | "colors"> = {
   fg: "#1a1a1a",
   muted: "#8a8a8a",
+  faint: "#d4d4d4",
   accent: "#d68c27",
   primary: "#3b7dd8",
   secondary: "#7b5bb6",
