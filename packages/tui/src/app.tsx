@@ -51,6 +51,7 @@ import { copySelection } from "./selection";
 import { PermissionPrompt } from "./permission";
 import { ForkPicker } from "./forks";
 import { SessionPicker } from "./sessions";
+import { BUSY_STATUS, EDITING_STATUS, StatusLabel } from "./widget/status";
 import {
   appendError,
   appendNotice,
@@ -209,7 +210,7 @@ export function App(props: AppProps): JSX.Element {
       setPendingApproval(undefined);
       pumpApprovals();
       if (pendingApproval() === undefined) {
-        setStatus("working…");
+        setStatus(BUSY_STATUS);
       }
     }
   }
@@ -221,7 +222,7 @@ export function App(props: AppProps): JSX.Element {
     }
     props.controller.replyPermission?.(pending.id, choice, message);
     setPendingApproval(undefined);
-    setStatus("working…");
+    setStatus(BUSY_STATUS);
     pumpApprovals();
   }
 
@@ -272,7 +273,7 @@ export function App(props: AppProps): JSX.Element {
     ),
   );
   const activity = createMemo(() =>
-    editing() && status() === "working…" ? "editing…" : status(),
+    editing() && status() === BUSY_STATUS ? EDITING_STATUS : status(),
   );
   const update = (event: Parameters<typeof applyTranscriptEvent>[1]): void => {
     if (event.type === "tool.start" && EDIT_TOOL_NAMES.has(event.name)) {
@@ -358,7 +359,7 @@ export function App(props: AppProps): JSX.Element {
 
   function closeForkPicker(): void {
     setForkPicker(undefined);
-    setStatus(busy() ? "working…" : "ready");
+    setStatus(busy() ? BUSY_STATUS : "ready");
     textarea?.focus();
   }
 
@@ -424,7 +425,7 @@ export function App(props: AppProps): JSX.Element {
 
   function closeSessionPicker(): void {
     setSessionPicker(undefined);
-    setStatus(busy() ? "working…" : "ready");
+    setStatus(busy() ? BUSY_STATUS : "ready");
     textarea?.focus();
   }
 
@@ -536,7 +537,7 @@ export function App(props: AppProps): JSX.Element {
     setStatus(message);
     copyTimer = setTimeout(() => {
       copyTimer = undefined;
-      const base = copyStatusBase ?? (busy() ? "working…" : "ready");
+      const base = copyStatusBase ?? (busy() ? BUSY_STATUS : "ready");
       copyStatusBase = undefined;
       setStatus((current) => (current === message ? base : current));
     }, COPY_STATUS_MS);
@@ -556,7 +557,7 @@ export function App(props: AppProps): JSX.Element {
     setStatus(message);
     flashTimer = setTimeout(() => {
       flashTimer = undefined;
-      setStatus((current) => (current === message ? (busy() ? "working…" : "ready") : current));
+      setStatus((current) => (current === message ? (busy() ? BUSY_STATUS : "ready") : current));
     }, COPY_STATUS_MS);
   }
 
@@ -754,7 +755,7 @@ export function App(props: AppProps): JSX.Element {
     text: string,
     images: readonly TuiImageAttachment[] = [],
   ): Promise<void> {
-    setStatus("working…");
+    setStatus(BUSY_STATUS);
     setBusy(true);
     setState((current) => appendUser(current, text, Date.now(), images));
 
@@ -790,7 +791,7 @@ export function App(props: AppProps): JSX.Element {
         );
       }
       if (pendingApproval() === undefined) {
-        setStatus("working…");
+        setStatus(BUSY_STATUS);
       }
     });
     events.on("compaction", (event) => {
@@ -1230,7 +1231,7 @@ export function App(props: AppProps): JSX.Element {
             height={2}
           >
             <box flexDirection="row" width="100%" justifyContent="space-between">
-              {status() === "ready" ? <text /> : <text fg={props.theme.muted}>{activity()}</text>}
+              {status() === "ready" ? <text /> : <StatusLabel label={activity()} theme={props.theme} />}
               {busy() ? (
                 <text fg={props.theme.fg}>
                   esc <span style={{ fg: props.theme.muted }}>interrupt</span>

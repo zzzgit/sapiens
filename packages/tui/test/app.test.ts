@@ -104,9 +104,10 @@ describe("App", () => {
       await setup.mockInput.typeText("two");
       setup.mockInput.pressEnter();
       const frame = await setup.waitForFrame(
-        (value) => value.includes("working…") && value.includes("esc interrupt"),
+        (value) => value.includes("Working") && value.includes("esc interrupt"),
       );
-      expect(frame).toContain("working…");
+      // The busy label cycles its trailing dots, so assert the word plus 0–3 dots.
+      expect(frame).toMatch(/Working\.{0,3}/);
       expect(frame).toContain("esc interrupt");
     } finally {
       setup.mockInput.pressCtrlC();
@@ -121,7 +122,7 @@ describe("App", () => {
     try {
       await setup.mockInput.typeText("start work");
       setup.mockInput.pressEnter();
-      await setup.waitForFrame((value) => value.includes("working…"), { maxPasses: 60 });
+      await setup.waitForFrame((value) => value.includes("Working"), { maxPasses: 60 });
 
       await setup.mockInput.typeText("use tabs");
       setup.mockInput.pressEnter();
@@ -158,7 +159,7 @@ describe("App", () => {
     try {
       await setup.mockInput.typeText("start work");
       setup.mockInput.pressEnter();
-      await setup.waitForFrame((value) => value.includes("working…"), { maxPasses: 60 });
+      await setup.waitForFrame((value) => value.includes("Working"), { maxPasses: 60 });
 
       await setup.mockInput.typeText("use tabs");
       setup.mockInput.pressEnter();
@@ -185,7 +186,7 @@ describe("App", () => {
     try {
       await setup.mockInput.typeText("start work");
       setup.mockInput.pressEnter();
-      await setup.waitForFrame((value) => value.includes("working…"), { maxPasses: 60 });
+      await setup.waitForFrame((value) => value.includes("Working"), { maxPasses: 60 });
 
       await setup.mockInput.typeText("use tabs");
       setup.mockInput.pressEnter();
@@ -403,16 +404,16 @@ describe("App", () => {
       await setup.mockInput.typeText("edit the file");
       setup.mockInput.pressEnter();
       const frame = await setup.waitForFrame(
-        (value) => value.includes("editing…") && value.includes("esc interrupt"),
+        (value) => value.includes("Editing") && value.includes("esc interrupt"),
         { maxPasses: 60 },
       );
-      expect(frame).toContain("editing…");
+      expect(frame).toMatch(/Editing\.{0,3}/);
 
       controller.release();
       const done = await setup.waitForFrame((value) => value.includes("▣ model · "), {
         maxPasses: 60,
       });
-      expect(done).not.toContain("editing…");
+      expect(done).not.toContain("Editing");
     } finally {
       await setup.dispose();
     }
@@ -643,7 +644,7 @@ describe("App", () => {
 
       await setup.mockInput.typeText("two");
       setup.mockInput.pressEnter();
-      const busy = await setup.waitForFrame((value) => value.includes("working…"), {
+      const busy = await setup.waitForFrame((value) => value.includes("Working"), {
         maxPasses: 60,
       });
 

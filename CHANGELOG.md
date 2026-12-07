@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The status line animates the busy label instead of printing a static
+  `Working…`: the ellipsis bounces, growing `Working`, `Working.`, `Working..`,
+  `Working...` and then shrinking back, so the line reads as ongoing work
+  without the dots ever snapping from three to none (`Editing` animates
+  likewise while an edit tool runs). The dots advance on the renderer's
+  animation clock, so they stop — and stop requesting frames — as soon as the
+  turn ends.
 - The sidebar footer names the checked-out branch after the working directory,
   `~/Desktop/projects/sapiens: main`, so the project and its branch read as one
   line. The suffix is omitted outside a git repository; the path was already

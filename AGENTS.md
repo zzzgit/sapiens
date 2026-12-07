@@ -4,6 +4,7 @@
 
 - `bun test` for the full suite; `bun run typecheck` for types.
 - A running `sapiens` TUI does not hot-reload TUI source changes: restart the process after editing `packages/tui/src` before judging UI behavior in a real terminal.
+- TUI tests run frame-driven: letting real time pass inside a test (`await Bun.sleep(...)`) and then flushing the test renderer trips `@opentui/solid`'s "Orphan text error" (an empty text node lands in a box), with or without the code under test. Advance frames through the harness (`waitForFrame`, `flush`) instead of sleeping, and expect time-driven UI (e.g. the animated busy status) to stay on its first frame in tests.
 - Test a commit in isolation with `git worktree add --detach /tmp/wt-<sha> <sha>` and `bun install --frozen-lockfile` inside it (fast, resolves from the global cache). Never symlink `packages/*/node_modules` into that worktree: the workspace links inside (`@sapiens/tools` → `../../../tools`) resolve against the real directory, so `bun test`/`tsc` silently run against the main checkout's source instead of the worktree's.
 
 ## History rewriting
